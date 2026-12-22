@@ -55,32 +55,20 @@ export function _resetSharedStoreForTests(): void {
 }
 
 /**
- * Abort a controller without letting a throwing listener escape.
- *
- * `AbortController.abort()` dispatches the signal's listeners SYNCHRONOUSLY, so
- * a listener that throws surfaces out of `abort()` itself. Called from a cordis
- * disposer, that throw is reported as a FATAL host load failure — "dsh desktop
- * host exited with 1 / DOMException [AbortError]" on every plugin reload or
- * quit (issue #24). Cancelling the scan is all the caller wants; a listener's
- * failure must never take the host down with the plugin.
- * @param controller - the controller to abort, or null when nothing is in flight.
- */
-export function abortQuietly(controller: AbortController | null): void {
-  if (controller === null) return
-  try {
-    controller.abort()
-  } catch {
-    // The scan is cancelled either way; the throw came from a listener.
-  }
-}
-
-/**
- * Run a boot task without letting its rejection become an unhandled rejection.
+ * Run a boot task and route its rejection to `onError` instead of leaving it
+ * unhandled.
  *
  * The boot scan (day backfill, then the one-time hour backfill) runs
- * fire-and-forget behind this plugin's effect; before this guard a failed scan
- * left an unhandled promise rejection behind, which cordis also treats as a
- * load failure (issue #24).
+ * fire-and-forget behind this plugin's effect. When the fiber is disposed the
+ * cleanup aborts the scan controller, and DSH session persistence calls
+ * `signal.throwIfAborted()`: the in-flight `list`/`open`/`read` rejects with
+ * the controller's abort reason (a DOMException named `AbortError`). Before
+ * this guard nobody observed that rejection; app-boot's fail-loud
+ * `unhandledRejection` handler logged "fatal load failure" and exited the host
+ * (issue #24). Its stack starts at the `AbortController.abort()` call in the
+ * disposer because that is where the reason object was built — `abort()`
+ * itself does not throw.
+ *
  * @param run - the boot sequence to run.
  * @param onError - receives the rejection; must not throw.
  */
@@ -137,15 +125,8 @@ export function apply(ctx: Context, config: UsageStatsConfig = {}): void {
   // rescan share this controller slot, so a rebuild cancels the scan before
   // it and fiber teardown aborts whatever is in flight.
   let scanController: AbortController | null = null
-  /** Cancel the scan in flight, if any (see {@link abortQuietly} for why the
-   *  abort is guarded). */
-  const abortScan = (): void => {
-    const controller = scanController
-    scanController = null
-    abortQuietly(controller)
-  }
   const rescan = async (): Promise<void> => {
-    abortScan()
+    scanController?.abort()
     const controller = new AbortController()
     scanController = controller
     await store.readyPromise()
@@ -233,7 +214,7 @@ export function apply(ctx: Context, config: UsageStatsConfig = {}): void {
       boundaries.set(handle.id, typeof old === 'number' ? old : -1)
     }
     await store.markHoursLiveSequences(boundaries)
-    abortScan()
+    scanController?.abort()
     const controller = new AbortController()
     scanController = controller
     await collector.backfillHours(ctx.sessionPersistence, ctx.sessions, controller.signal)
@@ -242,13 +223,15 @@ export function apply(ctx: Context, config: UsageStatsConfig = {}): void {
   ctx.effect(() => {
     collector.start()
     // The boot scan rides this effect and must not leave an unhandled
-    // rejection behind (issue #24): record the failure on the status the panel
-    // already reads — a failed pass retries on the next boot — and keep the
-    // fiber alive.
+    // rejection behind (issue #24). Record a real failure on the status the
+    // panel already reads — a failed pass retries on the next boot — and keep
+    // the fiber alive. An AbortError is the expected end of a pass cancelled
+    // by teardown or a newer /reset scan, not a failure.
     runBootScan(async () => {
       await rescan()
       await ensureHourHistory()
     }, (error: unknown) => {
+      if ((error as { name?: unknown } | null | undefined)?.name === 'AbortError') return
       if (collector.status.error === undefined) {
         collector.status.error = `boot scan: ${error instanceof Error ? error.message : String(error)}`
       }
@@ -256,7 +239,7 @@ export function apply(ctx: Context, config: UsageStatsConfig = {}): void {
       logger?.warn(error instanceof Error ? error : new Error(String(error)))
     })
     return () => {
-      abortScan()
+      scanController?.abort()
     }
   }, 'dsh-usage-statistics-panel: collector')
 }

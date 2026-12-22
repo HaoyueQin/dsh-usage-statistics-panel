@@ -15,7 +15,7 @@
  * would collapse the whole chart into one node and hide every labelled
  * segment, hence the outer `role="group"`.
  */
-import { useEffect, useState, type FocusEvent, type MouseEvent, type RefObject } from 'react'
+import { useEffect, useState, type FocusEvent, type JSX, type MouseEvent, type RefObject } from 'react'
 import clsx from 'clsx'
 import css from './UsageStatsPanel.module.css'
 

@@ -25,9 +25,30 @@
  * lib/ brings a css side-effect import (e.g. dsh-client-ui-slots), add it
  * here or the css parsing fails.
  */
+import { createRequire } from 'node:module'
+import { existsSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { defineConfig } from 'vitest/config'
 
+const require = createRequire(import.meta.url)
+const primitivesDir = dirname(require.resolve('@deepseek-ai/dsh-client-ui-primitives/package.json'))
+/**
+ * DSH >= 0.3 publishes the browser exports at `./client`; the built client
+ * entry is a `window.__ModuleLoader__.load(...)` registration script that
+ * plain Node (and therefore Vitest) cannot evaluate. The package also ships
+ * its `src/`, so point unit tests at `src/client/index.ts` when that newer
+ * layout is installed. Older lines (the 0.1.7 floor through 0.2.x) ship the
+ * real exports in the built root entry and need no alias.
+ */
+const newerPrimitives = existsSync(resolve(primitivesDir, 'lib/client.js'))
+const primitivesSource = resolve(primitivesDir, 'src/client/index.ts')
+
 export default defineConfig({
+  resolve: {
+    alias: newerPrimitives
+      ? [{ find: /^@deepseek-ai\/dsh-client-ui-primitives(?:\/client)?$/, replacement: primitivesSource }]
+      : [],
+  },
   test: {
     server: {
       deps: {

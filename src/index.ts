@@ -54,6 +54,28 @@ export function _resetSharedStoreForTests(): void {
   delete (globalThis as unknown as Record<string, unknown>)[STORE_KEY]
 }
 
+/**
+ * Run a boot task and route its rejection to `onError` instead of leaving it
+ * unhandled.
+ *
+ * The boot scan (day backfill, then the one-time hour backfill) runs
+ * fire-and-forget behind this plugin's effect. When the fiber is disposed the
+ * cleanup aborts the scan controller, and DSH session persistence calls
+ * `signal.throwIfAborted()`: the in-flight `list`/`open`/`read` rejects with
+ * the controller's abort reason (a DOMException named `AbortError`). Before
+ * this guard nobody observed that rejection; app-boot's fail-loud
+ * `unhandledRejection` handler logged "fatal load failure" and exited the host
+ * (issue #24). Its stack starts at the `AbortController.abort()` call in the
+ * disposer because that is where the reason object was built — `abort()`
+ * itself does not throw.
+ *
+ * @param run - the boot sequence to run.
+ * @param onError - receives the rejection; must not throw.
+ */
+export function runBootScan(run: () => Promise<void>, onError: (error: unknown) => void): void {
+  void run().catch(onError)
+}
+
 function sharedStore(storageDomain: Context['storageDomain']): UsageStore {
   const g = globalThis as unknown as { [STORE_KEY]?: UsageStore }
   const existing = g[STORE_KEY]
@@ -200,10 +222,22 @@ export function apply(ctx: Context, config: UsageStatsConfig = {}): void {
 
   ctx.effect(() => {
     collector.start()
-    void (async () => {
+    // The boot scan rides this effect and must not leave an unhandled
+    // rejection behind (issue #24). Record a real failure on the status the
+    // panel already reads — a failed pass retries on the next boot — and keep
+    // the fiber alive. An AbortError is the expected end of a pass cancelled
+    // by teardown or a newer /reset scan, not a failure.
+    runBootScan(async () => {
       await rescan()
       await ensureHourHistory()
-    })()
+    }, (error: unknown) => {
+      if ((error as { name?: unknown } | null | undefined)?.name === 'AbortError') return
+      if (collector.status.error === undefined) {
+        collector.status.error = `boot scan: ${error instanceof Error ? error.message : String(error)}`
+      }
+      const logger = (ctx as unknown as { logger?: { warn(message: unknown): void } }).logger
+      logger?.warn(error instanceof Error ? error : new Error(String(error)))
+    })
     return () => {
       scanController?.abort()
     }

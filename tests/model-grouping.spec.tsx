@@ -36,7 +36,22 @@ const range: UsageStatsRange = {
   topModel: 'deepseek-official/deepseek-flash',
   topProvider: 'deepseek-official',
   granularity: 'day',
-  daily: [],
+  daily: [
+    {
+      day: '2026-08-01',
+      total: 1000,
+      byModel: {
+        'deepseek-official/deepseek-flash': 600,
+        'dsh-api-free/deepseek-v4.1-flash': 300,
+        'qodercn/qmodel_38max': 100,
+      },
+      byProvider: { 'deepseek-official': 600, 'dsh-api-free': 300, qodercn: 100 },
+      requests: 4,
+      turns: 2,
+      cacheHit: 100,
+      cacheMiss: 50,
+    },
+  ],
   models: [
     { model: 'deepseek-official/deepseek-flash', provider: 'deepseek-official', tokens: 600, percent: 60 },
     { model: 'dsh-api-free/deepseek-v4.1-flash', provider: 'dsh-api-free', tokens: 300, percent: 30 },
@@ -49,13 +64,17 @@ const range: UsageStatsRange = {
   ],
 }
 
+function stubFetch(value: UsageStatsRange): void {
+  vi.stubGlobal('fetch', vi.fn(async () => ({
+    ok: true,
+    json: async () => ({ ok: true, value }),
+  } as unknown as Response)))
+}
+
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', ResizeObserverStub)
   window.localStorage.clear()
-  vi.stubGlobal('fetch', vi.fn(async () => ({
-    ok: true,
-    json: async () => ({ ok: true, value: range }),
-  } as unknown as Response)))
+  stubFetch(range)
 })
 
 afterEach(() => {
@@ -88,6 +107,10 @@ function subtitles(section: HTMLElement): string[] {
   return Array.from(section.querySelectorAll('[class*="modelProvider"]')).map((el) => el.textContent ?? '')
 }
 
+function legendTexts(container: HTMLElement): string[] {
+  return Array.from(container.querySelectorAll('span[class*="legendItem"]')).map((el) => el.textContent ?? '')
+}
+
 async function renderPanel(): Promise<HTMLElement> {
   const { container } = render(<UsageStatsSection {...({ t } as UsageStatsSectionProps)} />)
   await waitFor(() => expect(container.querySelector('section')).not.toBeNull())
@@ -113,8 +136,130 @@ describe('model grouping', () => {
       'qmodel_38max',
     ]))
     const merged = sectionByTitle(container, 'modelUsage')
+    const mergedRow = Array.from(merged.querySelectorAll('ul[class*="modelList"] > li[class*="modelRow"]'))
+      .find((el) => el.querySelector('[class*="modelName"]')?.textContent === 'deepseek-flash')!
     expect(subtitles(merged)).toContain('sources:2')
+    expect(mergedRow.querySelector('[class*="modelTokens"]')?.textContent).toBe('900')
+    expect(mergedRow.querySelector('[class*="modelPct"]')?.textContent).toBe('90.0%')
+    expect(legendTexts(container)).toEqual(['deepseek-flash', 'qmodel_38max', 'hitRateLegend'])
+    const cards = container.querySelectorAll('[data-dsh-usage-glass="card"]')
+    expect(cards[cards.length - 1]?.textContent).toContain('deepseek-flash')
+    expect(cards[cards.length - 1]?.textContent).toContain('sources:2')
     expect(window.localStorage.getItem(GROUPING_KEY)).toBe('model')
+  })
+
+  it('lists every raw source and token count in the merged segment tooltip', async () => {
+    const container = await renderPanel()
+    fireEvent.click(Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'groupByModel')!)
+
+    await waitFor(() => expect(modelRows(sectionByTitle(container, 'modelUsage'))).toEqual([
+      'deepseek-flash',
+      'qmodel_38max',
+    ]))
+    const segment = container.querySelector('svg[aria-label="modelUsage"] [role="img"][aria-label]')!
+    fireEvent.focus(segment)
+    await waitFor(() => {
+      const tip = Array.from(document.body.querySelectorAll('[role="tooltip"]'))
+        .find((el) => el.textContent?.includes('deepseek-official/deepseek-flash'))
+      expect(tip).toBeDefined()
+      expect(tip?.textContent).toContain('dsh-api-free/deepseek-v4.1-flash: 300')
+      expect(tip?.textContent).toContain('900')
+    })
+  })
+
+  it('keeps an inner namespace in merged labels instead of cutting a second slash', async () => {
+    const nested: UsageStatsRange = {
+      ...range,
+      tokens: 200,
+      topModel: 'magpie/workbuddy-ai/deepseek-v4.1-flash',
+      topProvider: 'magpie',
+      daily: [
+        {
+          day: '2026-08-01',
+          total: 200,
+          byModel: {
+            'magpie/workbuddy-ai/deepseek-v4.1-flash': 120,
+            'deepseek-official/deepseek-v4.1-flash': 80,
+          },
+          byProvider: { magpie: 120, 'deepseek-official': 80 },
+          requests: 2,
+          turns: 1,
+          cacheHit: 100,
+          cacheMiss: 50,
+        },
+      ],
+      models: [
+        { model: 'magpie/workbuddy-ai/deepseek-v4.1-flash', provider: 'magpie', tokens: 120, percent: 60 },
+        { model: 'deepseek-official/deepseek-v4.1-flash', provider: 'deepseek-official', tokens: 80, percent: 40 },
+      ],
+      providers: [
+        { provider: 'magpie', tokens: 120, percent: 60 },
+        { provider: 'deepseek-official', tokens: 80, percent: 40 },
+      ],
+    }
+    stubFetch(nested)
+    const container = await renderPanel()
+    fireEvent.click(Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'groupByModel')!)
+
+    await waitFor(() => expect(modelRows(sectionByTitle(container, 'modelUsage'))).toEqual([
+      'workbuddy-ai/deepseek-v4.1-flash',
+      'deepseek-flash',
+    ]))
+    expect(legendTexts(container)).toEqual([
+      'workbuddy-ai/deepseek-v4.1-flash',
+      'deepseek-flash',
+      'hitRateLegend',
+    ])
+    const cards = container.querySelectorAll('[data-dsh-usage-glass="card"]')
+    expect(cards[cards.length - 1]?.textContent).toContain('workbuddy-ai/deepseek-v4.1-flash')
+  })
+
+  it('shows the raw sources inline when a merged model falls into Other', async () => {
+    const models: UsageStatsRange['models'] = Array.from({ length: 10 }, (_, i) => ({
+      model: `p/single-${i}`,
+      provider: 'p',
+      tokens: 1000 - i * 50,
+      percent: 0,
+    }))
+    models.push(
+      { model: 'pa/deepseek-v4.1-flash', provider: 'pa', tokens: 60, percent: 0 },
+      { model: 'pb/deepseek-v4.1-flash', provider: 'pb', tokens: 40, percent: 0 },
+    )
+    stubFetch({
+      ...range,
+      tokens: 7850,
+      topModel: 'p/single-0',
+      topProvider: 'p',
+      daily: [],
+      models,
+      providers: [
+        { provider: 'p', tokens: 7750, percent: 98.7 },
+        { provider: 'pa', tokens: 60, percent: 0.8 },
+        { provider: 'pb', tokens: 40, percent: 0.5 },
+      ],
+    })
+    window.localStorage.setItem(GROUPING_KEY, 'model')
+    const container = await renderPanel()
+    const merged = sectionByTitle(container, 'modelUsage')
+    expect(modelRows(merged)).toEqual([...Array.from({ length: 10 }, (_, i) => `single-${i}`), 'other'])
+
+    const otherRow = Array.from(merged.querySelectorAll('ul[class*="modelList"] > li[class*="modelRow"]'))
+      .find((el) => el.querySelector('[class*="modelName"]')?.textContent === 'other')!
+    fireEvent.click(otherRow.querySelector('button[aria-expanded]')!)
+    await waitFor(() => expect(merged.querySelector('[class*="modelOtherOpen"]')).not.toBeNull())
+
+    const sources = merged.querySelector('ul[class*="modelSources"]')
+    expect(sources).not.toBeNull()
+    expect(sources?.textContent).toContain('pa/deepseek-v4.1-flash')
+    expect(sources?.textContent).toContain('pb/deepseek-v4.1-flash')
+    expect(sources?.textContent).toContain('60')
+    expect(sources?.textContent).toContain('40')
+  })
+
+  it('marks the model-grouping group as a glass surface', async () => {
+    const container = await renderPanel()
+    const group = container.querySelector('[role="group"][aria-label="groupBy"]')
+    expect(group?.getAttribute('data-dsh-usage-glass')).toBe('group')
   })
 
   it('keeps the provider section per-source in the merged view', async () => {

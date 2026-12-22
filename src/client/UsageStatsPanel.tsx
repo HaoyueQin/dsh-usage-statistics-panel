@@ -360,7 +360,13 @@ export function UsageStatsPanel({ t }: { t: Translator }): JSX.Element {
   // reference's provider.
   const topCard = viewModels[0]
   const topCardSources = topCard ? sourcesOf(topCard.model) ?? [] : []
-  const topCardName = topCard ? topCard.model : stats?.topModel ?? ''
+  // In the merged view `model` is already the display fingerprint; applying
+  // modelNameOf again would strip an inner namespace (`z-ai/glm-5.3` ->
+  // `glm-5.3`) and disagree with the trend legend. By-source keeps the old
+  // provider/model -> bare-model display.
+  const topCardName = topCard
+    ? grouping === 'model' ? topCard.model : modelNameOf(topCard.model)
+    : modelNameOf(stats?.topModel ?? '')
   const topCardProvider = topCard
     ? topCardSources.length > 1
       ? t('sources', { n: topCardSources.length })
@@ -426,7 +432,7 @@ export function UsageStatsPanel({ t }: { t: Translator }): JSX.Element {
             the same model served by several providers would otherwise occupy
             one row and one legend entry each. "By model" folds them onto one
             fingerprint row and keeps the sources in the hover tip. */}
-        <div className={css.group} role="group" aria-label={t('groupBy')} title={t('groupByHint')}>
+        <div className={css.group} data-dsh-usage-glass="group" role="group" aria-label={t('groupBy')} title={t('groupByHint')}>
           <Button
             size="sm"
             variant="ghost"
@@ -641,7 +647,7 @@ function StatCards({ stats, topModel, topProvider, t }: { stats: UsageStatsRange
             <div className={clsx(css.cardValue, css.cardValueSm, css.cardModelLines)}>
               {topModel ? (
                 <>
-                  <span className={css.modelName}>{modelNameOf(topModel)}</span>
+                  <span className={css.modelName}>{topModel}</span>
                   <span className={css.modelProvider}>{topProvider}</span>
                 </>
               ) : '—'}
@@ -1081,6 +1087,15 @@ function ModelUsage({ models, t, colorForModel, panelRef, grouping, sourcesOf }:
     const list = grouping === 'model' ? sourcesOf(model) ?? [] : []
     return list.length > 1 ? t('sources', { n: list.length }) : providerOf(list[0]?.model ?? model)
   }
+  // The merged view's `model` is already the display fingerprint. It may
+  // carry an inner namespace (for example `workbuddy-ai/deepseek-v4.1-flash`),
+  // so applying modelNameOf again would cut the wrong slash and disagree
+  // with the trend legend. By-source keeps its provider/model -> bare-model
+  // display.
+  const labelOf = (model: string): string => {
+    if (model === OTHER_MODEL) return t('other')
+    return grouping === 'model' ? model : modelNameOf(model)
+  }
 
   // A ring segment and its list row drive the same highlight; only the
   // segment carries an anchor, so only it raises the tooltip.
@@ -1162,7 +1177,7 @@ function ModelUsage({ models, t, colorForModel, panelRef, grouping, sourcesOf }:
                         {expandedOther ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                       </button>
                     )}
-                    {isOther ? t('other') : modelNameOf(m.model)}
+                    {labelOf(m.model)}
                   </span>
                   {!isOther && <span className={css.modelProvider}>{subtitleOf(m.model)}</span>}
                 </div>
@@ -1176,19 +1191,35 @@ function ModelUsage({ models, t, colorForModel, panelRef, grouping, sourcesOf }:
           {other?.items && other.items.length > 0 && (
             <li className={clsx(css.modelOtherWrap, expandedOther && css.modelOtherOpen)}>
               <ul className={css.modelOtherList}>
-                {other.items.map((it) => (
-                  <li key={it.model} className={clsx(css.modelRow, css.modelRowSub)}>
-                    <i className={css.legendSwatch} style={{ background: OTHER_COLOR }} />
-                    <div className={css.modelId}>
-                      <span className={css.modelName}>{modelNameOf(it.model)}</span>
-                      <span className={css.modelProvider}>{subtitleOf(it.model)}</span>
-                    </div>
-                    <div className={css.modelValues}>
-                      <span className={css.modelTokens}>{formatTokens(it.tokens)}</span>
-                      <span className={css.modelPct}>{formatPercent(it.percent)}</span>
-                    </div>
-                  </li>
-                ))}
+                {other.items.map((it) => {
+                  // Other has no per-row tooltip, so its expanded list shows
+                  // the merged sources inline. Without this the raw refs and
+                  // their tokens would be unreachable for ranks beyond 10.
+                  const sources = grouping === 'model' ? sourcesOf(it.model) ?? [] : []
+                  return (
+                    <li key={it.model} className={clsx(css.modelRow, css.modelRowSub)}>
+                      <i className={css.legendSwatch} style={{ background: OTHER_COLOR }} />
+                      <div className={css.modelId}>
+                        <span className={css.modelName}>{labelOf(it.model)}</span>
+                        <span className={css.modelProvider}>{subtitleOf(it.model)}</span>
+                        {sources.length > 1 && (
+                          <ul className={css.modelSources} aria-label={t('sources', { n: sources.length })}>
+                            {sources.map((src) => (
+                              <li key={src.model} className={css.modelSourceRow}>
+                                <span className={css.modelSourceRef}>{src.model}</span>
+                                <span className={css.modelSourceTokens}>{formatTokens(src.tokens)}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                      <div className={css.modelValues}>
+                        <span className={css.modelTokens}>{formatTokens(it.tokens)}</span>
+                        <span className={css.modelPct}>{formatPercent(it.percent)}</span>
+                      </div>
+                    </li>
+                  )
+                })}
               </ul>
             </li>
           )}

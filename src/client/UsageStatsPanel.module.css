@@ -97,8 +97,10 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-.segActive,
-.segActive:hover:not(:disabled) {
+/* The ghost Button variant paints its own background; the extra `.segItem`
+   lifts this rule above that paint so the selected chip is actually visible. */
+.segItem.segActive,
+.segItem.segActive:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-active);
   color: var(--dsw-alias-label-primary);
 }
@@ -658,6 +660,41 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Merged models inside the Other list have no per-row tooltip, so the
+   expanded list carries the raw sources inline: one ref + token count per
+   row. The rule belongs to the model name block, which already takes the
+   row's free width. */
+.modelSources {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  margin: 4px 0 0;
+  padding: 0 0 0 8px;
+  border-left: 2px solid var(--dsw-alias-border-l1);
+  list-style: none;
+}
+
+.modelSourceRow {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.modelSourceRef {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.modelSourceTokens {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
 }
 
 .modelTokens {

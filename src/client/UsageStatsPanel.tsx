@@ -26,7 +26,7 @@ import type { DailyTokenUsage, ModelTokenUsage, ProviderTokenUsage, UsageStatsRa
 import { fetchRange, rebuildStats, UsageApiError } from './api.ts'
 import { ChartTip } from './ChartTip.tsx'
 import { Donut, useDonutSize, type DonutSegment } from './Donut.tsx'
-import { formatTokens, formatCompact, formatPercent, cacheRate, cacheRateText, daysBetween, localDay, indexOfDay, bucketAxisLabel, bucketTitle, providerOf, modelNameOf, smoothPath, niceTicks } from './format.ts'
+import { formatTokens, formatCompact, formatPercent, cacheRate, cacheRateText, daysBetween, localDay, indexOfDay, bucketAxisLabel, bucketTitle, providerOf, modelNameOf, modelFingerprintOf, smoothPath, niceTicks } from './format.ts'
 import type { UsageStatsKey } from './locales.ts'
 import type { UsageStatsTranslator } from './index.tsx'
 import { statsLineState } from './stats-line-state.ts'
@@ -69,7 +69,14 @@ const NO_KEYS: ReadonlySet<string> = new Set()
 /** Grouped daily rows: the top models stay individual, the tail collapses
  *  into the OTHER_MODEL bucket with the breakdown kept for tooltips. */
 type GroupedDaily = DailyTokenUsage & { otherByModel: Record<string, number> }
-type GroupedModel = ModelTokenUsage & { items?: ModelTokenUsage[] }
+type GroupedModel = ModelTokenUsage & { items?: ModelTokenUsage[]; sources?: ModelTokenUsage[] }
+/** How the model dimension is grouped: one row per raw `provider/model`
+ *  reference (the host's own view), or one row per model fingerprint with the
+ *  providers that served it folded behind the row. */
+type ModelGrouping = 'source' | 'model'
+
+/** localStorage key for the model-grouping preference. */
+const GROUPING_KEY = 'dsh-usage.grouping'
 /** A provider folded into the aggregated Other bucket, carrying the models it
  *  served so its own row can open that breakdown. */
 type FoldedProvider = ProviderTokenUsage & { models: ModelTokenUsage[] }
@@ -98,6 +105,24 @@ export function UsageStatsPanel({ t }: { t: Translator }): JSX.Element {
   const [stats, setStats] = useState<UsageStatsRange | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  // Model grouping survives reloads: the preference is a view choice, not
+  // data, so localStorage is the right home for it (no host round-trip).
+  const [grouping, setGrouping] = useState<ModelGrouping>(() => {
+    try {
+      return window.localStorage.getItem(GROUPING_KEY) === 'model' ? 'model' : 'source'
+    } catch {
+      return 'source'
+    }
+  })
+  const chooseGrouping = useCallback((next: ModelGrouping) => {
+    setGrouping(next)
+    try {
+      window.localStorage.setItem(GROUPING_KEY, next)
+    } catch {
+      // A blocked localStorage must not break the toggle; the view still
+      // changes for this session.
+    }
+  }, [])
   const generationRef = useRef(0)
   // The panel bounds the chart tooltips: a tip must never leave the panel
   // even when the hovered cell sits near its edge.
@@ -196,6 +221,45 @@ export function UsageStatsPanel({ t }: { t: Translator }): JSX.Element {
 
   useEffect(() => disarmRebuild, [disarmRebuild])
 
+  // The model dimension in the merged view: one row per fingerprint, carrying
+  // every raw `provider/model` reference that folded into it. `null` means the
+  // host's own per-source view is in force.
+  const mergedView = useMemo<{ models: ModelTokenUsage[]; daily: DailyTokenUsage[]; sources: Map<string, ModelTokenUsage[]> } | null>(() => {
+    if (!stats || grouping === 'source') return null
+    const totals = new Map<string, number>()
+    const sources = new Map<string, ModelTokenUsage[]>()
+    for (const m of stats.models) {
+      const key = modelFingerprintOf(m.model)
+      totals.set(key, (totals.get(key) ?? 0) + m.tokens)
+      const list = sources.get(key)
+      if (list === undefined) sources.set(key, [m])
+      else list.push(m)
+    }
+    const models: ModelTokenUsage[] = [...totals].map(([model, tokens]) => ({
+      model,
+      // Merged rows have no single provider; the row shows the source count
+      // instead (see ModelUsage).
+      provider: '',
+      tokens,
+      percent: stats.tokens > 0 ? (tokens / stats.tokens) * 100 : 0,
+    })).sort((a, b) => b.tokens - a.tokens)
+    const daily: DailyTokenUsage[] = stats.daily.map((d) => {
+      const byModel: Record<string, number> = {}
+      for (const [ref, tokens] of Object.entries(d.byModel)) {
+        const key = modelFingerprintOf(ref)
+        byModel[key] = (byModel[key] ?? 0) + tokens
+      }
+      return { ...d, byModel }
+    })
+    return { models, daily, sources }
+  }, [stats, grouping])
+  const viewModels = mergedView?.models ?? stats?.models ?? []
+  const viewDaily = mergedView?.daily ?? stats?.daily ?? []
+  const sourcesOf = useCallback(
+    (model: string): ModelTokenUsage[] | undefined => mergedView?.sources.get(model),
+    [mergedView],
+  )
+
   // A model's colour is its TOKEN rank (the host returns `models` sorted by
   // token volume), matching reasonix: rank 1..10 take --dsw-chart-1..10 and the
   // aggregated tail is the gray --dsw-chart-other. First-seen order would
@@ -204,18 +268,18 @@ export function UsageStatsPanel({ t }: { t: Translator }): JSX.Element {
   // `stats.models`, never in the daily walk.
   const colorForModel = useCallback((model: string): string => {
     if (model === OTHER_MODEL) return OTHER_COLOR
-    const slot = (stats?.models ?? []).findIndex((m) => m.model === model)
+    const slot = viewModels.findIndex((m) => m.model === model)
     const rank = Math.min(slot < 0 ? 0 : slot, TOP_MODELS - 1) + 1
     return `var(--dsw-chart-${rank})`
-  }, [stats])
+  }, [viewModels])
 
   // Top-10 grouping: models beyond the top ten by token volume collapse into
   // the OTHER_MODEL bucket for the bar and the daily stacks; the per-day
   // breakdown stays available for the tooltip.
   const groupedStats = useMemo<{ models: GroupedModel[]; daily: GroupedDaily[] } | null>(() => {
     if (!stats) return null
-    const top = stats.models.slice(0, TOP_MODELS)
-    const rest = stats.models.slice(TOP_MODELS)
+    const top = viewModels.slice(0, TOP_MODELS)
+    const rest = viewModels.slice(TOP_MODELS)
     const topSet = new Set(top.map((m) => m.model))
     const models: GroupedModel[] = rest.length > 0
       ? [
@@ -229,7 +293,7 @@ export function UsageStatsPanel({ t }: { t: Translator }): JSX.Element {
           },
         ]
       : top
-    const daily: GroupedDaily[] = stats.daily.map((d) => {
+    const daily: GroupedDaily[] = viewDaily.map((d) => {
       const otherByModel: Record<string, number> = {}
       const byModel: Record<string, number> = {}
       for (const [m, v] of Object.entries(d.byModel)) {
@@ -241,7 +305,7 @@ export function UsageStatsPanel({ t }: { t: Translator }): JSX.Element {
       return { ...d, byModel, otherByModel }
     })
     return { models, daily }
-  }, [stats])
+  }, [stats, viewModels, viewDaily])
 
   // Provider colours are the provider's own rank — a palette separate from the
   // model series, so a provider never wears a model's hue.
@@ -290,6 +354,24 @@ export function UsageStatsPanel({ t }: { t: Translator }): JSX.Element {
 
   const trendDaily = groupedStats?.daily ?? []
   const trendModels = groupedStats?.models ?? []
+
+  // The Top-model card follows the model dimension: in the merged view it
+  // shows the fingerprint and how many sources fed it; otherwise the raw
+  // reference's provider.
+  const topCard = viewModels[0]
+  const topCardSources = topCard ? sourcesOf(topCard.model) ?? [] : []
+  // In the merged view `model` is already the display fingerprint; applying
+  // modelNameOf again would strip an inner namespace (`z-ai/glm-5.3` ->
+  // `glm-5.3`) and disagree with the trend legend. By-source keeps the old
+  // provider/model -> bare-model display.
+  const topCardName = topCard
+    ? grouping === 'model' ? topCard.model : modelNameOf(topCard.model)
+    : modelNameOf(stats?.topModel ?? '')
+  const topCardProvider = topCard
+    ? topCardSources.length > 1
+      ? t('sources', { n: topCardSources.length })
+      : providerOf(topCardSources[0]?.model ?? topCard.model)
+    : providerOf(stats?.topModel ?? '')
 
   // The rebuild button's label: its idle name, the armed confirm, or the
   // in-flight state (the ellipsis is glued on here, the way the loading
@@ -346,6 +428,30 @@ export function UsageStatsPanel({ t }: { t: Translator }): JSX.Element {
             />
           </div>
         )}
+        {/* Model grouping: the host ranks raw `provider/model` references, so
+            the same model served by several providers would otherwise occupy
+            one row and one legend entry each. "By model" folds them onto one
+            fingerprint row and keeps the sources in the hover tip. */}
+        <div className={css.group} data-dsh-usage-glass="group" role="group" aria-label={t('groupBy')} title={t('groupByHint')}>
+          <Button
+            size="sm"
+            variant="ghost"
+            className={clsx(css.segItem, grouping === 'source' && css.segActive)}
+            aria-pressed={grouping === 'source'}
+            onClick={() => { chooseGrouping('source') }}
+          >
+            {t('groupBySource')}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className={clsx(css.segItem, grouping === 'model' && css.segActive)}
+            aria-pressed={grouping === 'model'}
+            onClick={() => { chooseGrouping('model') }}
+          >
+            {t('groupByModel')}
+          </Button>
+        </div>
         {/* The two toolbar actions are one flex item, not two: the toolbar
             wraps, and a pair that wrapped apart would strand the rebuild
             button on a line of its own. The container owns the trailing auto
@@ -384,11 +490,15 @@ export function UsageStatsPanel({ t }: { t: Translator }): JSX.Element {
           refresh never blanks the whole data area. */}
       {stats && (
         <>
-          <StatCards stats={stats} t={t} />
+          <StatCards stats={stats} topModel={topCardName} topProvider={topCardProvider} t={t} />
           <Heatmap daily={heatDaily} from={heatWindow.from} to={heatWindow.to} t={t} panelRef={panelRef} />
           <DailyTrend models={trendModels} daily={trendDaily} granularity={stats?.granularity ?? 'day'} t={t} colorForModel={colorForModel} panelRef={panelRef} />
-          <ModelUsage models={trendModels} t={t} colorForModel={colorForModel} panelRef={panelRef} />
-          <ProviderUsage providers={groupedProviders ?? []} t={t} colorForProvider={colorForProvider} panelRef={panelRef} />
+          <ModelUsage models={trendModels} t={t} colorForModel={colorForModel} panelRef={panelRef} grouping={grouping} sourcesOf={sourcesOf} />
+          {grouping === 'model' ? (
+            <ModelUsageByProvider models={viewModels} t={t} colorForModel={colorForModel} colorForProvider={colorForProvider} sourcesOf={sourcesOf} panelRef={panelRef} />
+          ) : (
+            <ProviderUsage providers={groupedProviders ?? []} t={t} colorForProvider={colorForProvider} panelRef={panelRef} />
+          )}
           {stats.to && (
             <div className={css.foot}>
               {t('asOf')} {stats.to}
@@ -499,7 +609,7 @@ function StatsLineOptions({ t }: { t: Translator }) {
   )
 }
 
-function StatCards({ stats, t }: { stats: UsageStatsRange; t: Translator }) {
+function StatCards({ stats, topModel, topProvider, t }: { stats: UsageStatsRange; topModel: string; topProvider: string; t: Translator }) {
   const cards: Array<{ icon: typeof Coins; label: string; value: string; sm?: boolean; wrap?: boolean; hint?: string; modelRef?: boolean; sub?: string }> = [
     // The headline is provider-inclusive (uncached input + output + cached
     // tokens) — the number a provider dashboard reports for the same calls.
@@ -524,7 +634,7 @@ function StatCards({ stats, t }: { stats: UsageStatsRange; t: Translator }) {
     // between them. The model sits last because it carries the longest text —
     // the model name over its provider — and the row's end is where that has
     // the most room before FitText would have to shrink it.
-    { icon: Cpu, label: t('topModel'), value: stats.topModel || '—', hint: t('topModelHint'), modelRef: true },
+    { icon: Cpu, label: t('topModel'), value: topModel || '—', hint: t('topModelHint'), modelRef: true },
   ]
   return (
     <div className={css.cards}>
@@ -539,10 +649,10 @@ function StatCards({ stats, t }: { stats: UsageStatsRange; t: Translator }) {
             // line one, provider on line two in the muted small style — not
             // the raw "provider/model" ref.
             <div className={clsx(css.cardValue, css.cardValueSm, css.cardModelLines)}>
-              {stats.topModel ? (
+              {topModel ? (
                 <>
-                  <span className={css.modelName}>{modelNameOf(stats.topModel)}</span>
-                  <span className={css.modelProvider}>{providerOf(stats.topModel)}</span>
+                  <span className={css.modelName}>{topModel}</span>
+                  <span className={css.modelProvider}>{topProvider}</span>
                 </>
               ) : '—'}
             </div>
@@ -952,8 +1062,8 @@ function DailyTrend({ models, daily, granularity, t, colorForModel, panelRef }: 
 
 // ── Section 6: per-model ring + list ────────────────────────────────────
 
-function ModelUsage({ models, t, colorForModel, panelRef }: { models: GroupedModel[]; t: Translator; colorForModel: (m: string) => string; panelRef: RefObject<HTMLDivElement | null> }) {
-  const [tip, setTip] = useState<{ model: string; tokens: number; percent: number; anchor: Element; items?: ModelTokenUsage[] } | null>(null)
+function ModelUsage({ models, t, colorForModel, panelRef, grouping, sourcesOf }: { models: GroupedModel[]; t: Translator; colorForModel: (m: string) => string; panelRef: RefObject<HTMLDivElement | null>; grouping: ModelGrouping; sourcesOf: (m: string) => ModelTokenUsage[] | undefined }) {
+  const [tip, setTip] = useState<{ model: string; tokens: number; percent: number; anchor: Element; items?: ModelTokenUsage[]; sources?: ModelTokenUsage[] } | null>(null)
   const [hover, setHover] = useState<string | null>(null)
   const [expandedOther, setExpandedOther] = useState(false)
   // The ring's diameter follows the row's width, so the list keeps its own
@@ -975,13 +1085,29 @@ function ModelUsage({ models, t, colorForModel, panelRef }: { models: GroupedMod
   }))
   const total = models.reduce((sum, m) => sum + m.tokens, 0)
 
+  // The muted line under a model name: the provider in the per-source view,
+  // the source count (or the single folded provider) in the merged view.
+  const subtitleOf = (model: string): string => {
+    const list = grouping === 'model' ? sourcesOf(model) ?? [] : []
+    return list.length > 1 ? t('sources', { n: list.length }) : providerOf(list[0]?.model ?? model)
+  }
+  // The merged view's `model` is already the display fingerprint. It may
+  // carry an inner namespace (for example `workbuddy-ai/deepseek-v4.1-flash`),
+  // so applying modelNameOf again would cut the wrong slash and disagree
+  // with the trend legend. By-source keeps its provider/model -> bare-model
+  // display.
+  const labelOf = (model: string): string => {
+    if (model === OTHER_MODEL) return t('other')
+    return grouping === 'model' ? model : modelNameOf(model)
+  }
+
   // A ring segment and its list row drive the same highlight; only the
   // segment carries an anchor, so only it raises the tooltip.
   const highlight = (key: string | null, anchor?: Element): void => {
     setHover(key)
     const m = key === null ? undefined : models.find((x) => x.model === key)
     setTip(m !== undefined && anchor !== undefined
-      ? { model: m.model, tokens: m.tokens, percent: m.percent, anchor, items: m.items }
+      ? { model: m.model, tokens: m.tokens, percent: m.percent, anchor, items: m.items, sources: m.sources ?? sourcesOf(m.model) }
       : null)
   }
 
@@ -1004,6 +1130,13 @@ function ModelUsage({ models, t, colorForModel, panelRef }: { models: GroupedMod
               <div className={css.tipTitle}>{tip.model === OTHER_MODEL ? t('other') : tip.model}</div>
               <div>{t('total')}: {formatTokens(tip.tokens)}</div>
               <div>{t('percent')}: {formatPercent(tip.percent)}</div>
+              {tip.sources && tip.sources.length > 0 && (
+                <div className={css.tipBreakdown}>
+                  {tip.sources.map((src) => (
+                    <div key={src.model} className={clsx(css.tipRow, css.tipRowOther)}><i className={css.legendSwatch} style={{ background: colorForModel(tip.model) }} />{src.model}: {formatTokens(src.tokens)}</div>
+                  ))}
+                </div>
+              )}
               {tip.items && tip.items.length > 0 && (
                 <div className={css.tipBreakdown}>
                   {tip.items.map((it) => (
@@ -1048,9 +1181,9 @@ function ModelUsage({ models, t, colorForModel, panelRef }: { models: GroupedMod
                         {expandedOther ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                       </button>
                     )}
-                    {isOther ? t('other') : modelNameOf(m.model)}
+                    {labelOf(m.model)}
                   </span>
-                  {!isOther && <span className={css.modelProvider}>{providerOf(m.model)}</span>}
+                  {!isOther && <span className={css.modelProvider}>{subtitleOf(m.model)}</span>}
                 </div>
                 <div className={css.modelValues}>
                   <span className={css.modelTokens}>{formatTokens(m.tokens)}</span>
@@ -1062,22 +1195,185 @@ function ModelUsage({ models, t, colorForModel, panelRef }: { models: GroupedMod
           {other?.items && other.items.length > 0 && (
             <li className={clsx(css.modelOtherWrap, expandedOther && css.modelOtherOpen)}>
               <ul className={css.modelOtherList}>
-                {other.items.map((it) => (
-                  <li key={it.model} className={clsx(css.modelRow, css.modelRowSub)}>
-                    <i className={css.legendSwatch} style={{ background: OTHER_COLOR }} />
-                    <div className={css.modelId}>
-                      <span className={css.modelName}>{modelNameOf(it.model)}</span>
-                      <span className={css.modelProvider}>{providerOf(it.model)}</span>
-                    </div>
-                    <div className={css.modelValues}>
-                      <span className={css.modelTokens}>{formatTokens(it.tokens)}</span>
-                      <span className={css.modelPct}>{formatPercent(it.percent)}</span>
-                    </div>
-                  </li>
-                ))}
+                {other.items.map((it) => {
+                  // Other has no per-row tooltip, so its expanded list shows
+                  // the merged sources inline. Without this the raw refs and
+                  // their tokens would be unreachable for ranks beyond 10.
+                  const sources = grouping === 'model' ? sourcesOf(it.model) ?? [] : []
+                  return (
+                    <li key={it.model} className={clsx(css.modelRow, css.modelRowSub)}>
+                      <i className={css.legendSwatch} style={{ background: OTHER_COLOR }} />
+                      <div className={css.modelId}>
+                        <span className={css.modelName}>{labelOf(it.model)}</span>
+                        <span className={css.modelProvider}>{subtitleOf(it.model)}</span>
+                        {sources.length > 1 && (
+                          <ul className={css.modelSources} aria-label={t('sources', { n: sources.length })}>
+                            {sources.map((src) => (
+                              <li key={src.model} className={css.modelSourceRow}>
+                                <span className={css.modelSourceRef}>{src.model}</span>
+                                <span className={css.modelSourceTokens}>{formatTokens(src.tokens)}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                      <div className={css.modelValues}>
+                        <span className={css.modelTokens}>{formatTokens(it.tokens)}</span>
+                        <span className={css.modelPct}>{formatPercent(it.percent)}</span>
+                      </div>
+                    </li>
+                  )
+                })}
               </ul>
             </li>
           )}
+        </ul>
+      </div>
+    </section>
+  )
+}
+
+// ── Section 6b: per-model source breakdown (shown in the by-model view) ──
+//
+// In the by-model view the lower block answers "which providers served this
+// model?" instead of the by-source view's "which models did this provider
+// serve?". It keeps the provider block's ring + list anatomy, but its rows are
+// models and expanding one reveals its providers, aggregated from the raw
+// `provider/model` rows that share the model name.
+
+function ModelUsageByProvider({ models, t, colorForModel, colorForProvider, sourcesOf, panelRef }: {
+  models: ModelTokenUsage[];
+  t: Translator;
+  colorForModel: (m: string) => string;
+  colorForProvider: (p: string) => string;
+  sourcesOf: (m: string) => ModelTokenUsage[] | undefined;
+  panelRef: RefObject<HTMLDivElement | null>;
+}) {
+  const [open, setOpen] = useState<ReadonlySet<string>>(NO_KEYS)
+  const [hover, setHover] = useState<string | null>(null)
+  const [tip, setTip] = useState<{ model: string; tokens: number; percent: number; anchor: Element; sources?: ModelTokenUsage[] } | null>(null)
+  const rowRef = useRef<HTMLDivElement>(null)
+  const size = useDonutSize(rowRef)
+  if (models.length === 0) return null
+
+  const flip = (model: string): void => { setOpen((prev) => toggleIn(prev, model)) }
+  const colorAt = (model: string, rank: number): string => rank < TOP_MODELS ? colorForModel(model) : OTHER_COLOR
+
+  // Sum the raw sources of one model by provider. A provider can contribute
+  // more than one raw ref (for example `...-free` and its non-free twin), so
+  // the expansion has to aggregate before it lists the provider once.
+  const providersOf = (model: string): Array<{ provider: string; tokens: number }> => {
+    const totals = new Map<string, number>()
+    for (const src of sourcesOf(model) ?? []) {
+      const provider = src.provider || providerOf(src.model)
+      totals.set(provider, (totals.get(provider) ?? 0) + src.tokens)
+    }
+    return [...totals]
+      .map(([provider, tokens]) => ({ provider, tokens }))
+      .sort((a, b) => b.tokens - a.tokens)
+  }
+
+  const segments: DonutSegment[] = models.map((m, rank) => ({
+    key: m.model,
+    tokens: m.tokens,
+    color: colorAt(m.model, rank),
+    label: `${m.model}: ${formatTokens(m.tokens)} (${formatPercent(m.percent)})`,
+  }))
+  const total = models.reduce((sum, m) => sum + m.tokens, 0)
+  const highlight = (key: string | null, anchor?: Element): void => {
+    setHover(key)
+    const m = key === null ? undefined : models.find((x) => x.model === key)
+    setTip(m !== undefined && anchor !== undefined
+      ? { model: m.model, tokens: m.tokens, percent: m.percent, anchor, sources: sourcesOf(m.model) }
+      : null)
+  }
+
+  return (
+    <section className={css.section}>
+      <h3 className={css.sectionTitle}>{t('modelUsageByProvider')}</h3>
+      <div className={css.models} ref={rowRef}>
+        <div className={css.donutWrap}>
+          <Donut
+            segments={segments}
+            size={size}
+            ariaLabel={t('modelUsageByProvider')}
+            centerValue={formatCompact(total)}
+            centerCaption={t('tokens')}
+            hovered={hover}
+            onHover={highlight}
+          />
+          {tip && (
+            <ChartTip anchor={tip.anchor} panelRef={panelRef}>
+              <div className={css.tipTitle}>{tip.model}</div>
+              <div>{t('total')}: {formatTokens(tip.tokens)}</div>
+              <div>{t('percent')}: {formatPercent(tip.percent)}</div>
+              {tip.sources && tip.sources.length > 0 && (
+                <div className={css.tipBreakdown}>
+                  {tip.sources.map((src) => (
+                    <div key={src.model} className={clsx(css.tipRow, css.tipRowOther)}>
+                      <i className={css.legendSwatch} style={{ background: colorForModel(tip.model) }} />
+                      {src.model}: {formatTokens(src.tokens)}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </ChartTip>
+          )}
+        </div>
+        <ul className={css.modelList} data-dsh-usage-glass="list">
+          {models.map((m, rank) => {
+            const isOpen = open.has(m.model)
+            const providers = providersOf(m.model)
+            return (
+              <Fragment key={m.model}>
+                <li
+                  className={clsx(css.modelRow, css.modelRowExpandable)}
+                  onClick={() => { flip(m.model) }}
+                  onMouseEnter={() => { highlight(m.model) }}
+                  onMouseLeave={() => { highlight(null) }}
+                >
+                  <span className={css.modelRank} aria-hidden="true">{rank + 1}</span>
+                  <i className={css.legendSwatch} style={{ background: colorAt(m.model, rank) }} />
+                  <div className={css.modelId}>
+                    <span className={css.modelName}>
+                      <button
+                        type="button"
+                        className={css.modelToggle}
+                        onClick={(e) => { e.stopPropagation(); flip(m.model) }}
+                        aria-expanded={isOpen}
+                        aria-label={m.model}
+                      >
+                        {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                      </button>
+                      {m.model}
+                    </span>
+                    {providers.length > 0 && <span className={css.modelProvider}>{t('sources', { n: providers.length })}</span>}
+                  </div>
+                  <div className={css.modelValues}>
+                    <span className={css.modelTokens}>{formatTokens(m.tokens)}</span>
+                    <span className={css.modelPct}>{formatPercent(m.percent)}</span>
+                  </div>
+                </li>
+                {providers.length > 0 && (
+                  <li className={clsx(css.modelOtherWrap, isOpen && css.modelOtherOpen)}>
+                    <ul className={css.modelOtherList}>
+                      {providers.map((p) => (
+                        <li key={p.provider} className={clsx(css.modelRow, css.modelRowSub)}>
+                          <i className={css.legendSwatch} style={{ background: colorForProvider(p.provider) }} />
+                          <div className={css.modelId}>
+                            <span className={css.modelName}>{p.provider}</span>
+                          </div>
+                          <div className={css.modelValues}>
+                            <span className={css.modelTokens}>{formatTokens(p.tokens)}</span>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                )}
+              </Fragment>
+            )
+          })}
         </ul>
       </div>
     </section>

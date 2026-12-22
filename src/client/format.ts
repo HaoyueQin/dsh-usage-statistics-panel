@@ -11,6 +11,32 @@
 // Shared with the host half (src/shared.ts has no Node/DOM types, so the
 // client bundle may import it at runtime).
 export { providerOf, modelNameOf, daysInRange as daysBetween } from '../shared.ts'
+import { modelNameOf } from '../shared.ts'
+
+/**
+ * Canonical model name used by the panel's merged model view.
+ *
+ * The usage store names a route (`provider/model`), and an aggregating gateway
+ * may prepend its own routing namespace too
+ * (`magpie/workbuddy-ai/deepseek-v4.1-flash`). Only the last path segment is
+ * the model; everything before it is routing. The one edition fold is a
+ * trailing `-free` tag. DeepSeek generations and dated builds stay distinct:
+ * `deepseek-v4.1-flash-1214`, `deepseek-v4.1-flash-1017` and
+ * `deepseek-v4.1-flash` are three different models, not aliases of one name.
+ * The panel keeps the raw refs behind a merged row visible so the identity
+ * stays inspectable.
+ */
+export function modelFingerprintOf(modelRef: string): string {
+  let name = modelNameOf(modelRef)
+  const slash = name.lastIndexOf('/')
+  if (slash >= 0 && slash < name.length - 1) name = name.slice(slash + 1)
+  for (;;) {
+    const next = name.replace(/-free$/i, '')
+    if (next === name) break
+    name = next
+  }
+  return name
+}
 
 /** Exact token counts with thousands separators — no 万/亿/k/M units, the
  *  user reads the precise number (long values shrink to fit via FitText).

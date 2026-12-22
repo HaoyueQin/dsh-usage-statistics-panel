@@ -18,7 +18,7 @@
  * semantic tokens. The functionality replicates the reasonix usage stats
  * feature; the implementation is DSH-native.
  */
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type JSX, type RefObject } from 'react'
 import clsx from 'clsx'
 import { Activity, CalendarDays, ChevronDown, ChevronRight, Coins, Cpu, MessageSquare, MessagesSquare } from 'lucide-react'
 import { Button, Input, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -34,7 +34,7 @@ import css from './UsageStatsPanel.module.css'
 
 type Translator = UsageStatsTranslator
 
-const RANGE_PRESETS = ['today', '3', '7', '14', '30', '90'] as const
+const RANGE_PRESETS = ['today', 'month', '3', '7', '14', '30', '90'] as const
 
 /** How long the rebuild button stays armed without a second press. */
 const REBUILD_ARM_MS = 5000
@@ -916,14 +916,21 @@ function DailyTrend({ models, daily, granularity, t, colorForModel, panelRef }: 
   // (7/14-day presets labelled every bar).
   const labelEvery = Math.max(1, Math.ceil(46 / step))
 
-  const trendPoints: Array<{ x: number; y: number }> = []
+  // A null entry keeps the bucket's slot in the series so the spline breaks
+  // there: a data-less bucket must read as a gap, not as an interpolated trend.
+  const trendPoints: Array<{ x: number; y: number } | null> = []
   const trendPointByDay = new Map<string, { x: number; y: number }>()
+  const trendDots: Array<{ day: string; x: number; y: number }> = []
   visible.forEach((d, i) => {
     const rate = cacheRate(d.cacheHit, d.cacheMiss)
-    if (rate === null) return
+    if (rate === null) {
+      trendPoints.push(null)
+      return
+    }
     const pt = { x: padL + barHalf + i * step, y: padT + plotH - (rate / 100) * plotH }
     trendPoints.push(pt)
     trendPointByDay.set(d.day, pt)
+    trendDots.push({ day: d.day, ...pt })
   })
   const trendPath = smoothPath(trendPoints)
   const trendTipPt = tip ? trendPointByDay.get(tip.day) : undefined
@@ -998,6 +1005,9 @@ function DailyTrend({ models, daily, granularity, t, colorForModel, panelRef }: 
             )
           })}
           <path className={css.trend} d={trendPath} fill="none" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+          {trendDots.map((p) => (
+            <circle key={p.day} className={css.trendPoint} cx={p.x} cy={p.y} r={2.5} />
+          ))}
           {trendTipPt && (
             <circle className={css.trendDot} cx={trendTipPt.x} cy={trendTipPt.y} r={4} />
           )}

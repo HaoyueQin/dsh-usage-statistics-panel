@@ -113,6 +113,46 @@ describe('smoothPath', () => {
     expect(d.startsWith('M 0 0')).toBe(true)
     expect(d).toContain('C ')
   })
+  it('breaks the path at null entries instead of bridging a data-less bucket', () => {
+    const d = smoothPath([{ x: 0, y: 0 }, null, { x: 10, y: 10 }, { x: 20, y: 0 }])
+    // Two subpaths: the isolated point and the pair; nothing joins them.
+    expect(d.match(/M /g)).toHaveLength(2)
+    expect(d.startsWith('M 0 0 M 10 10 C ')).toBe(true)
+  })
+  it('clamps control points to their own segment so the curve cannot backtrack or overshoot', () => {
+    const pts = [
+      { x: 0, y: 0 },
+      { x: 10, y: 100 },
+      { x: 20, y: 100 },
+      { x: 110, y: 0 },
+    ]
+    const segments = [...smoothPath(pts).matchAll(/C ([^,]+) ([^,]+), ([^,]+) ([^,]+), ([^ ]+) ([^ ]+)/g)]
+    expect(segments).toHaveLength(3)
+    for (let i = 0; i < segments.length; i++) {
+      const m = segments[i]!
+      const c1x = Number(m[1])
+      const c1y = Number(m[2])
+      const c2x = Number(m[3])
+      const c2y = Number(m[4])
+      const p1 = pts[i]!
+      const p2 = pts[i + 1]!
+      const dx = p2.x - p1.x
+      // x stays inside the segment and its control points never cross, so x(t)
+      // is monotonic (the gap of 90px after p2 used to push c2x back past c1x).
+      expect(c1x).toBeGreaterThanOrEqual(p1.x)
+      expect(c1x).toBeLessThanOrEqual(p1.x + dx / 3 + 1e-9)
+      expect(c2x).toBeGreaterThanOrEqual(p2.x - dx / 3 - 1e-9)
+      expect(c2x).toBeLessThanOrEqual(p2.x)
+      expect(c1x).toBeLessThanOrEqual(c2x)
+      // y stays between the two endpoints, so the curve cannot leave 0..100%.
+      const lo = Math.min(p1.y, p2.y)
+      const hi = Math.max(p1.y, p2.y)
+      expect(c1y).toBeGreaterThanOrEqual(lo)
+      expect(c1y).toBeLessThanOrEqual(hi)
+      expect(c2y).toBeGreaterThanOrEqual(lo)
+      expect(c2y).toBeLessThanOrEqual(hi)
+    }
+  })
 })
 
 describe('bucketAxisLabel', () => {

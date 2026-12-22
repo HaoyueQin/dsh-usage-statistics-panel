@@ -19,6 +19,7 @@
  * this plugin's standing convention for host contracts.
  */
 import type { Context, UsagePluginConfigOwnerProps } from '../context-types.ts'
+import type { JSX } from 'react'
 // Type-only: pulls the sidebar's SlotMap merge ('sidebar.panellist') into this
 // program so the row registration below typechecks against the shell's
 // declared hole. Cross-plugin collaboration goes through cordis services; a

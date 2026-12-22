@@ -126,6 +126,43 @@ describe('UsageStatsSection', () => {
     vi.unstubAllGlobals()
   })
 
+  it('breaks the hit-rate curve at data-less buckets and keeps a dot for every data point', async () => {
+    const row = (day: string, cacheHit: number, cacheMiss: number) => ({
+      day, total: cacheHit + cacheMiss, byModel: { 'p/m': cacheHit + cacheMiss }, byProvider: { p: cacheHit + cacheMiss },
+      requests: 1, turns: 0, cacheHit, cacheMiss,
+    })
+    const RANGE = {
+      from: '2026-08-01', to: '2026-08-04', tokens: 300, requests: 3, turns: 0,
+      cacheHit: 165, cacheMiss: 135, activeDays: 3, topModel: 'p/m', topProvider: 'p',
+      granularity: 'day',
+      daily: [
+        // 0% is real input-side data (all uncached), not a gap.
+        row('2026-08-01', 0, 100),
+        // No input-side usage: the curve must break here, and no dot is drawn.
+        { day: '2026-08-02', total: 0, byModel: {}, byProvider: {}, requests: 0, turns: 0, cacheHit: 0, cacheMiss: 0 },
+        row('2026-08-03', 75, 25),
+        row('2026-08-04', 90, 10),
+      ],
+      models: [{ model: 'p/m', provider: 'p', tokens: 300, percent: 100 }],
+      providers: [{ provider: 'p', tokens: 300, percent: 100 }],
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true, json: async () => ({ ok: true, value: RANGE }),
+    } as unknown as Response)))
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(720)
+    const { container } = render(<UsageStatsSection {...({ t } as UsageStatsSectionProps)} />)
+    await act(async () => { await new Promise((r) => { setTimeout(r, 0) }) })
+
+    const trend = container.querySelector('path[class*="trend"]')
+    expect(trend).not.toBeNull()
+    // The null bucket splits the path into two subpaths (8/1 and 8/3..8/4);
+    // the 0% bucket is a real point, so it stays inside the first subpath.
+    expect(trend!.getAttribute('d')!.match(/M /g)).toHaveLength(2)
+    // Every data bucket gets a dot (0% included); the gap gets none.
+    expect(container.querySelectorAll('circle[class*="trendPoint"]')).toHaveLength(3)
+    width.mockRestore()
+  })
+
   it('spans the trend chart across the full container width', async () => {
     const RANGE = {
       from: '2026-08-01', to: '2026-08-10', tokens: 1000, requests: 2, turns: 1,

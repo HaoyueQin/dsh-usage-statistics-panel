@@ -32,7 +32,7 @@ llm/stream 瀑布 (purpose='session-title')       ← 不在会话日志中，�
 - **游标**：实时监听把每个触达过的会话 id 合批写入持久化游标（`markSeenSessions`，microtask 合批）。这是重启安全的关键：harness 的 `SessionStore.list()` 只返回内存中活跃的会话，会话释放后其样本只存在于 store 行和持久化日志里——没有游标，下次启动的回扫会把日志重放在已记录的行上，全部翻倍。
 - **回扫**：首次启用时 `sessionPersistence.list()` 枚举全部会话（当前活跃会话除外），`inspect(id)` 读取完整事件日志（zstd 由后端内部处理），并发 4 逐会话回放——每个会话使用全新的独立 fold。单个会话读取失败不中断整体回扫（status.error 记录）；游标按批（32 个/次）串行写回，避免并发读改写丢 id。每个目标重放前复查一次存活状态：快照之后恢复活跃的会话归实时监听所有，跳过重放。
 - **旧库重建**：storage-domain 打开时（store 构造链内）检测"有行但游标为空"的 ≤0.1.1 旧库，一次性清空行让回扫重建——判定发生在任何 record/mark 之前，无顺序竞态。
-- **拆除安全**（issue #24）：`ctx.effect` 的清理器只调 `abortQuietly`——`AbortController.abort()` 会**同步**派发信号监听器，监听器抛出的异常会逃出 disposer、被 cordis 记为 fatal load failure 并把宿主带下去，而这把 abort 的唯一目的只是取消扫描。启动扫描（日回填 → 一次性小时回填）走 `runBootScan`：rejection 折叠到 `status.error`（面板已读、下次启动重试），不再成为未处理拒绝。
+- **拆除安全**（issue #24）：`ctx.effect` 的清理器只 `abort()` 扫描控制器。DSH 会话持久化的 `list`/`open`/`read` 收到取消后会调用 `signal.throwIfAborted()`，所以被取消的扫描以该控制器的 `DOMException [AbortError]` 拒绝；启动扫描原本 fire-and-forget、无人接住这个拒绝，Node 的 `unhandledRejection` 被 app-boot 的 fail-loud 记为 `fatal load failure` 并退出宿主（栈里的 `AbortController.abort()` 只是构造 abort reason 的位置；`abort()` 本身不抛）。启动扫描（日回填 → 一次性小时回填）现在走 `runBootScan`：非 abort 的 rejection 折叠到 `status.error`（面板已读、下次启动重试），被拆除或新 `/reset` 扫描取消的 AbortError 属预期、忽略。
 
 ### store.ts — 持久化
 
@@ -80,7 +80,7 @@ Token 桶语义：`inputTokens` 是 uncached input（即缓存 miss 侧），`ca
 
 ### stat-dialog.ts — 锚定定位的跨代兼容
 
-两个统计胶囊各持一个 trigger 锚定的浮层，定位沿用官方 `ui-primitives` 的 `useAnchoredPosition`。`0.2.2-rc.2` 把该函数从导出面移除（符号仍在应用内部，不在模块公共面），且没有替代 hook——`useAnchoredMaxHeight` 只钳高度、不能定位——静态调用于是在每次渲染时抛 `is not a function`，`conversation.composer.dock` 槽位跟着崩（issue #25 / #24）。插件把该函数**按属性读取**（`import * as primitives` + 一次类型化取值，而不是按名导入：按名导入在最新线上连类型检查都过不去），并在**模块加载时解析一次**实现：导出仍是函数就用官方的（`0.2.2-rc.1` 及以前），否则用本地移植版 `useLocalAnchoredPosition`（同一算法：按锚点视口矩形定位、面板有真实尺寸后做视口钳制、滚动 / 缩放 / 面板尺寸变化重排）。解析放在模块作用域而不是渲染期判断，hook 顺序对 React 而言终生不变。一份构建同时服务新旧两代，`lib/types` 的类型声明按旧宿主（`0.1.7-rc.2`）编译，本地接口与官方 `AnchoredPositionOptions` 逐字段对齐。
+两个统计胶囊各持一个 trigger 锚定的浮层，定位沿用官方 `ui-primitives` 的 `useAnchoredPosition`。`0.2.2-rc.2` 把该函数从导出面移除（符号仍在应用内部，不在模块公共面），且没有替代 hook——`useAnchoredMaxHeight` 只钳高度、不能定位——静态调用于是在每次渲染时抛 `is not a function`，`conversation.composer.dock` 槽位跟着崩（issue #25 / #24）；`0.3.0-rc.4` 仍未恢复该导出（官方 ui-chat 改用 CSS anchor positioning）。插件把该函数**按属性读取**（`import * as primitives` + 一次类型化取值，而不是按名导入：按名导入在最新线上连类型检查都过不去），并在**模块加载时解析一次**实现：导出仍是函数就用官方的（`0.2.2-rc.1` 及以前），否则用本地移植版 `useLocalAnchoredPosition`（取官方 0.1.7 线实现：按锚点视口矩形定位、面板有真实尺寸后做视口钳制、滚动 / 缩放 / 面板尺寸变化重排）。解析放在模块作用域而不是渲染期判断，hook 顺序对 React 而言终生不变。一份构建同时服务新旧两代，`lib/types` 的类型声明按旧宿主（`0.1.7-rc.2`）编译，本地接口与官方 `AnchoredPositionOptions` 逐字段对齐。`0.3.0` 把 ui-slots / ui-primitives 的浏览器导出移到 `./client`，浏览器模块表仍把包根说明符归一为同一份导出（官方 e2e 承诺），所以源码保留包根导入；单测在 0.3 安装布局下把包根解析到包内 `src/client/index.ts`（`vitest.config.ts`）以避开只能在浏览器执行的模块注册入口。`0.3.0` 的客户端运行时是 React 19：上界 CI 任务同时把 React 19 与类型提到 19，源码改用 `import type { JSX } from 'react'`（React 18/19 都导出）以通过新版类型检查。
 
 同一代沟还牵出 `store.ts` 的一处边界：`0.2.2` 线的 `@deepseek-ai/dsh-storage-domain` 把 zod 钉在精确补丁号上，而本包声明 `^4.4.3`，安装后树里出现**两份 zod**——两份的泛型互不 assignable（`toJSONSchema` 的参数逆变），但运行时校验的对象结构完全一致。所以 `defineDomain` 的 global schema 与 `domainTable` 的两张表只在交出去的那一刻转型（`DomainGlobalSchema` / `DomainRecordSchema<V>` 两个别名，取自 storage-domain 自己的签名），既不钉死自己的 zod、也不改锁文件；CI 的 `newest-surface` 任务就是拿最新线复验这两处转型仍然够用。
 

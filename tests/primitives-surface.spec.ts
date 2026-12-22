@@ -43,7 +43,7 @@ function namedPrimitiveImports(): NamedImport[] {
   const found: NamedImport[] = []
   for (const file of sourceFiles(SRC)) {
     const source = readFileSync(file, 'utf8')
-    for (const match of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*'@deepseek-ai\/dsh-client-ui-primitives'/g)) {
+    for (const match of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*'@deepseek-ai\/dsh-client-ui-primitives(?:\/client)?'/g)) {
       const list = match[1] ?? ''
       for (const raw of list.split(',')) {
         const clause = raw.trim()

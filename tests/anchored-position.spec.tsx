@@ -12,7 +12,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, act, render, screen } from '@testing-library/react'
-import { type CSSProperties, type RefObject } from 'react'
+import { type CSSProperties, type JSX, type RefObject } from 'react'
 import { useLocalAnchoredPosition } from '../src/client/stat-dialog.ts'
 
 interface Rect {

@@ -14,29 +14,27 @@ export { providerOf, modelNameOf, daysInRange as daysBetween } from '../shared.t
 import { modelNameOf } from '../shared.ts'
 
 /**
- * Canonical model fingerprint used by the panel's merged model view.
+ * Canonical model name used by the panel's merged model view.
  *
- * The usage store only knows the `provider/model` reference a call reported, so
- * "the same model from another provider" can only be recognised by folding the
- * parts of the name that providers vary. The rule is deliberately narrow:
- *   1. drop the provider prefix (the part before the first slash);
- *   2. strip a trailing `-free` edition tag and pure numeric build stamps
- *      (`-1017`, `-20261017`), repeating until stable;
- *   3. fold DeepSeek's generation segment: `deepseek-v4.1-flash` and
- *      `deepseek-flash` both fingerprint to `deepseek-flash`.
- * Everything else keeps its own name, so unrelated models never merge. The
- * panel always shows the raw refs behind a merged row, so the assumption stays
- * visible instead of silently rewriting the data.
+ * The usage store names a route (`provider/model`), and an aggregating gateway
+ * may prepend its own routing namespace too
+ * (`magpie/workbuddy-ai/deepseek-v4.1-flash`). Only the last path segment is
+ * the model; everything before it is routing. The one edition fold is a
+ * trailing `-free` tag. DeepSeek generations and dated builds stay distinct:
+ * `deepseek-v4.1-flash-1214`, `deepseek-v4.1-flash-1017` and
+ * `deepseek-v4.1-flash` are three different models, not aliases of one name.
+ * The panel keeps the raw refs behind a merged row visible so the identity
+ * stays inspectable.
  */
 export function modelFingerprintOf(modelRef: string): string {
   let name = modelNameOf(modelRef)
+  const slash = name.lastIndexOf('/')
+  if (slash >= 0 && slash < name.length - 1) name = name.slice(slash + 1)
   for (;;) {
-    const next = name.replace(/-free$/i, '').replace(/-\d{3,}$/, '')
+    const next = name.replace(/-free$/i, '')
     if (next === name) break
     name = next
   }
-  const versioned = /^(deepseek)-v\d+(?:\.\d+)*(-.+)$/i.exec(name)
-  if (versioned) name = `${versioned[1]}${versioned[2]}`
   return name
 }
 

@@ -494,7 +494,11 @@ export function UsageStatsPanel({ t }: { t: Translator }): JSX.Element {
           <Heatmap daily={heatDaily} from={heatWindow.from} to={heatWindow.to} t={t} panelRef={panelRef} />
           <DailyTrend models={trendModels} daily={trendDaily} granularity={stats?.granularity ?? 'day'} t={t} colorForModel={colorForModel} panelRef={panelRef} />
           <ModelUsage models={trendModels} t={t} colorForModel={colorForModel} panelRef={panelRef} grouping={grouping} sourcesOf={sourcesOf} />
-          <ProviderUsage providers={groupedProviders ?? []} t={t} colorForProvider={colorForProvider} panelRef={panelRef} />
+          {grouping === 'model' ? (
+            <ModelUsageByProvider models={viewModels} t={t} colorForModel={colorForModel} colorForProvider={colorForProvider} sourcesOf={sourcesOf} />
+          ) : (
+            <ProviderUsage providers={groupedProviders ?? []} t={t} colorForProvider={colorForProvider} panelRef={panelRef} />
+          )}
           {stats.to && (
             <div className={css.foot}>
               {t('asOf')} {stats.to}
@@ -1225,6 +1229,100 @@ function ModelUsage({ models, t, colorForModel, panelRef, grouping, sourcesOf }:
           )}
         </ul>
       </div>
+    </section>
+  )
+}
+
+// ── Section 6b: per-model source breakdown (shown in the by-model view) ──
+//
+// In the by-model view the lower block answers "which providers served this
+// model?" instead of the by-source view's "which models did this provider
+// serve?". It is a list, not another ring: the model ring/list above already
+// says how much each model used. Expanding a row reveals its providers,
+// aggregated from the raw `provider/model` rows that share the model name.
+
+function ModelUsageByProvider({ models, t, colorForModel, colorForProvider, sourcesOf }: {
+  models: ModelTokenUsage[];
+  t: Translator;
+  colorForModel: (m: string) => string;
+  colorForProvider: (p: string) => string;
+  sourcesOf: (m: string) => ModelTokenUsage[] | undefined;
+}) {
+  const [open, setOpen] = useState<ReadonlySet<string>>(NO_KEYS)
+  if (models.length === 0) return null
+
+  const flip = (model: string): void => { setOpen((prev) => toggleIn(prev, model)) }
+
+  // Sum the raw sources of one model by provider. A provider can contribute
+  // more than one raw ref (for example `...-free` and its non-free twin), so
+  // the expansion has to aggregate before it lists the provider once.
+  const providersOf = (model: string): Array<{ provider: string; tokens: number }> => {
+    const totals = new Map<string, number>()
+    for (const src of sourcesOf(model) ?? []) {
+      const provider = src.provider || providerOf(src.model)
+      totals.set(provider, (totals.get(provider) ?? 0) + src.tokens)
+    }
+    return [...totals]
+      .map(([provider, tokens]) => ({ provider, tokens }))
+      .sort((a, b) => b.tokens - a.tokens)
+  }
+
+  return (
+    <section className={css.section}>
+      <h3 className={css.sectionTitle}>{t('modelUsageByProvider')}</h3>
+      <ul className={css.modelList} data-dsh-usage-glass="list">
+        {models.map((m, rank) => {
+          const isOpen = open.has(m.model)
+          const providers = providersOf(m.model)
+          return (
+            <Fragment key={m.model}>
+              <li
+                className={clsx(css.modelRow, css.modelRowExpandable)}
+                onClick={() => { flip(m.model) }}
+              >
+                <span className={css.modelRank} aria-hidden="true">{rank + 1}</span>
+                <i className={css.legendSwatch} style={{ background: rank < TOP_MODELS ? colorForModel(m.model) : OTHER_COLOR }} />
+                <div className={css.modelId}>
+                  <span className={css.modelName}>
+                    <button
+                      type="button"
+                      className={css.modelToggle}
+                      onClick={(e) => { e.stopPropagation(); flip(m.model) }}
+                      aria-expanded={isOpen}
+                      aria-label={m.model}
+                    >
+                      {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    </button>
+                    {m.model}
+                  </span>
+                  {providers.length > 0 && <span className={css.modelProvider}>{t('sources', { n: providers.length })}</span>}
+                </div>
+                <div className={css.modelValues}>
+                  <span className={css.modelTokens}>{formatTokens(m.tokens)}</span>
+                  <span className={css.modelPct}>{formatPercent(m.percent)}</span>
+                </div>
+              </li>
+              {providers.length > 0 && (
+                <li className={clsx(css.modelOtherWrap, isOpen && css.modelOtherOpen)}>
+                  <ul className={css.modelOtherList}>
+                    {providers.map((p) => (
+                      <li key={p.provider} className={clsx(css.modelRow, css.modelRowSub)}>
+                        <i className={css.legendSwatch} style={{ background: colorForProvider(p.provider) }} />
+                        <div className={css.modelId}>
+                          <span className={css.modelName}>{p.provider}</span>
+                        </div>
+                        <div className={css.modelValues}>
+                          <span className={css.modelTokens}>{formatTokens(p.tokens)}</span>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              )}
+            </Fragment>
+          )
+        })}
+      </ul>
     </section>
   )
 }

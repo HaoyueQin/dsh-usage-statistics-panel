@@ -55,6 +55,7 @@ export type UsageStatsKey =
   | 'trendLimited'
   | 'modelUsage'
   | 'providerUsage'
+  | 'modelUsageByProvider'
   | 'providerModels'
   | 'other'
   | 'total'
@@ -120,7 +121,7 @@ export const en: Record<UsageStatsKey, string> = {
   groupBy: 'Model grouping',
   groupBySource: 'By source',
   groupByModel: 'By model',
-  groupByHint: 'By model merges the same model served by different providers into one row (version segment, -free and build stamps are folded away); the raw sources stay visible in the hover tip.',
+  groupByHint: 'By model merges rows that share the same model name (provider/router prefixes and trailing -free are ignored; generations and dated builds stay distinct). Raw sources show in the hover tip and in the usage-by-model breakdown below.',
   sources: '{n} sources',
   heatmap: 'Activity heatmap',
   heatLess: 'Less',
@@ -130,6 +131,7 @@ export const en: Record<UsageStatsKey, string> = {
   trendLimited: 'Showing the latest {n} days',
   modelUsage: 'Model usage',
   providerUsage: 'Provider usage',
+  modelUsageByProvider: 'Model usage by provider',
   providerModels: '{n} models',
   other: 'Other',
   total: 'Total',
@@ -196,7 +198,7 @@ export const zh: Record<UsageStatsKey, string> = {
   groupBy: '模型分组',
   groupBySource: '按来源',
   groupByModel: '按模型',
-  groupByHint: '按模型：把不同供应商下的同一模型合并为一行（忽略版本段、-free 与构建号），原始来源保留在悬浮提示里。',
+  groupByHint: '按模型：把模型名相同的行合并（忽略供应商 / 路由前缀与尾部 -free，保留 v4.1 与日期版本号）；原始来源可在圆环悬浮提示和下方「各模型用量」中展开查看。',
   sources: '{n} 个来源',
   heatmap: '活跃热力图',
   heatLess: '较少',
@@ -206,6 +208,7 @@ export const zh: Record<UsageStatsKey, string> = {
   trendLimited: '仅显示最近 {n} 天',
   modelUsage: '模型用量',
   providerUsage: '各供应商用量',
+  modelUsageByProvider: '各模型用量',
   providerModels: '{n} 个模型',
   other: '其他',
   total: '总用量',
@@ -272,7 +275,7 @@ export const zhTW: Record<UsageStatsKey, string> = {
   groupBy: '模型分組',
   groupBySource: '依來源',
   groupByModel: '依模型',
-  groupByHint: '依模型：把不同供應商下的同一模型合併為一行（忽略版本段、-free 與建置號），原始來源保留在懸浮提示裡。',
+  groupByHint: '依模型：把模型名稱相同的列合併（忽略供應商 / 路由前綴與尾端 -free，保留 v4.1 與日期版本號）；原始來源可在圓環懸浮提示與下方「各模型用量」中展開查看。',
   sources: '{n} 個來源',
   heatmap: '活躍熱力圖',
   heatLess: '較少',
@@ -282,6 +285,7 @@ export const zhTW: Record<UsageStatsKey, string> = {
   trendLimited: '僅顯示最近 {n} 天',
   modelUsage: '模型用量',
   providerUsage: '各供應商用量',
+  modelUsageByProvider: '各模型用量',
   providerModels: '{n} 個模型',
   other: '其他',
   total: '總用量',

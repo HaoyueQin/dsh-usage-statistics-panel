@@ -1,8 +1,8 @@
 /**
  * The model dimension's two grouping modes. "By source" (default) keeps the
- * host's raw `provider/model` rows; "By model" folds rows that share a
- * fingerprint together while the provider section stays per-source, so the
- * source view is never lost. The preference is persisted in localStorage.
+ * host's raw `provider/model` rows and the provider section; "By model" folds
+ * equal model names together while the lower block becomes a model →
+ * provider breakdown. The preference is persisted in localStorage.
  */
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -33,7 +33,7 @@ const range: UsageStatsRange = {
   cacheHit: 100,
   cacheMiss: 50,
   activeDays: 2,
-  topModel: 'deepseek-official/deepseek-flash',
+  topModel: 'deepseek-official/deepseek-v4.1-flash',
   topProvider: 'deepseek-official',
   granularity: 'day',
   daily: [
@@ -41,7 +41,7 @@ const range: UsageStatsRange = {
       day: '2026-08-01',
       total: 1000,
       byModel: {
-        'deepseek-official/deepseek-flash': 600,
+        'deepseek-official/deepseek-v4.1-flash': 600,
         'dsh-api-free/deepseek-v4.1-flash': 300,
         'qodercn/qmodel_38max': 100,
       },
@@ -53,7 +53,7 @@ const range: UsageStatsRange = {
     },
   ],
   models: [
-    { model: 'deepseek-official/deepseek-flash', provider: 'deepseek-official', tokens: 600, percent: 60 },
+    { model: 'deepseek-official/deepseek-v4.1-flash', provider: 'deepseek-official', tokens: 600, percent: 60 },
     { model: 'dsh-api-free/deepseek-v4.1-flash', provider: 'dsh-api-free', tokens: 300, percent: 30 },
     { model: 'qodercn/qmodel_38max', provider: 'qodercn', tokens: 100, percent: 10 },
   ],
@@ -90,6 +90,10 @@ function sectionByTitle(container: HTMLElement, title: string): HTMLElement {
   return section as HTMLElement
 }
 
+function headingTexts(container: HTMLElement): string[] {
+  return Array.from(container.querySelectorAll('h3')).map((el) => el.textContent ?? '')
+}
+
 function modelRows(section: HTMLElement): string[] {
   return Array.from(section.querySelectorAll('ul[class*="modelList"] > li[class*="modelRow"]'))
     .map((el) => el.querySelector('[class*="modelName"]')?.textContent ?? '')
@@ -111,6 +115,12 @@ function legendTexts(container: HTMLElement): string[] {
   return Array.from(container.querySelectorAll('span[class*="legendItem"]')).map((el) => el.textContent ?? '')
 }
 
+function groupButton(container: HTMLElement, label: string): HTMLButtonElement {
+  const button = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === label)
+  if (button === undefined) throw new Error(`button ${label} missing`)
+  return button as HTMLButtonElement
+}
+
 async function renderPanel(): Promise<HTMLElement> {
   const { container } = render(<UsageStatsSection {...({ t } as UsageStatsSectionProps)} />)
   await waitFor(() => expect(container.querySelector('section')).not.toBeNull())
@@ -121,97 +131,82 @@ describe('model grouping', () => {
   it('groups raw provider/model refs by source by default', async () => {
     const container = await renderPanel()
     expect(modelRows(sectionByTitle(container, 'modelUsage'))).toEqual([
-      'deepseek-flash',
+      'deepseek-v4.1-flash',
       'deepseek-v4.1-flash',
       'qmodel_38max',
     ])
+    expect(headingTexts(container)).toContain('providerUsage')
+    expect(headingTexts(container)).not.toContain('modelUsageByProvider')
   })
 
-  it('folds the same model from different providers into one row', async () => {
+  it('folds equal model names from different providers and keeps the numbers', async () => {
     const container = await renderPanel()
-    fireEvent.click(Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'groupByModel')!)
+    fireEvent.click(groupButton(container, 'groupByModel'))
 
     await waitFor(() => expect(modelRows(sectionByTitle(container, 'modelUsage'))).toEqual([
-      'deepseek-flash',
+      'deepseek-v4.1-flash',
       'qmodel_38max',
     ]))
     const merged = sectionByTitle(container, 'modelUsage')
     const mergedRow = Array.from(merged.querySelectorAll('ul[class*="modelList"] > li[class*="modelRow"]'))
-      .find((el) => el.querySelector('[class*="modelName"]')?.textContent === 'deepseek-flash')!
+      .find((el) => el.querySelector('[class*="modelName"]')?.textContent === 'deepseek-v4.1-flash')!
     expect(subtitles(merged)).toContain('sources:2')
     expect(mergedRow.querySelector('[class*="modelTokens"]')?.textContent).toBe('900')
     expect(mergedRow.querySelector('[class*="modelPct"]')?.textContent).toBe('90.0%')
-    expect(legendTexts(container)).toEqual(['deepseek-flash', 'qmodel_38max', 'hitRateLegend'])
+    expect(legendTexts(container)).toEqual(['deepseek-v4.1-flash', 'qmodel_38max', 'hitRateLegend'])
     const cards = container.querySelectorAll('[data-dsh-usage-glass="card"]')
-    expect(cards[cards.length - 1]?.textContent).toContain('deepseek-flash')
+    expect(cards[cards.length - 1]?.textContent).toContain('deepseek-v4.1-flash')
     expect(cards[cards.length - 1]?.textContent).toContain('sources:2')
+    expect(groupButton(container, 'groupByModel').getAttribute('aria-pressed')).toBe('true')
+    expect(groupButton(container, 'groupBySource').getAttribute('aria-pressed')).toBe('false')
     expect(window.localStorage.getItem(GROUPING_KEY)).toBe('model')
   })
 
   it('lists every raw source and token count in the merged segment tooltip', async () => {
     const container = await renderPanel()
-    fireEvent.click(Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'groupByModel')!)
+    fireEvent.click(groupButton(container, 'groupByModel'))
 
     await waitFor(() => expect(modelRows(sectionByTitle(container, 'modelUsage'))).toEqual([
-      'deepseek-flash',
+      'deepseek-v4.1-flash',
       'qmodel_38max',
     ]))
     const segment = container.querySelector('svg[aria-label="modelUsage"] [role="img"][aria-label]')!
     fireEvent.focus(segment)
     await waitFor(() => {
       const tip = Array.from(document.body.querySelectorAll('[role="tooltip"]'))
-        .find((el) => el.textContent?.includes('deepseek-official/deepseek-flash'))
+        .find((el) => el.textContent?.includes('deepseek-official/deepseek-v4.1-flash'))
       expect(tip).toBeDefined()
       expect(tip?.textContent).toContain('dsh-api-free/deepseek-v4.1-flash: 300')
       expect(tip?.textContent).toContain('900')
     })
   })
 
-  it('keeps an inner namespace in merged labels instead of cutting a second slash', async () => {
-    const nested: UsageStatsRange = {
+  it('keeps DeepSeek generations and dated builds distinct while stripping router namespaces', async () => {
+    const models: UsageStatsRange['models'] = [
+      { model: 'jiyuanlvdong/deepseek-v4.1-flash-1214', provider: 'jiyuanlvdong', tokens: 500, percent: 50 },
+      { model: 'jiyuanlvdong/deepseek-v4.1-flash-1017', provider: 'jiyuanlvdong', tokens: 300, percent: 30 },
+      { model: 'magpie/workbuddy-ai/deepseek-v4.1-flash', provider: 'magpie', tokens: 200, percent: 20 },
+    ]
+    stubFetch({
       ...range,
-      tokens: 200,
-      topModel: 'magpie/workbuddy-ai/deepseek-v4.1-flash',
-      topProvider: 'magpie',
-      daily: [
-        {
-          day: '2026-08-01',
-          total: 200,
-          byModel: {
-            'magpie/workbuddy-ai/deepseek-v4.1-flash': 120,
-            'deepseek-official/deepseek-v4.1-flash': 80,
-          },
-          byProvider: { magpie: 120, 'deepseek-official': 80 },
-          requests: 2,
-          turns: 1,
-          cacheHit: 100,
-          cacheMiss: 50,
-        },
-      ],
-      models: [
-        { model: 'magpie/workbuddy-ai/deepseek-v4.1-flash', provider: 'magpie', tokens: 120, percent: 60 },
-        { model: 'deepseek-official/deepseek-v4.1-flash', provider: 'deepseek-official', tokens: 80, percent: 40 },
-      ],
+      tokens: 1000,
+      topModel: models[0]!.model,
+      topProvider: 'jiyuanlvdong',
+      daily: [],
+      models,
       providers: [
-        { provider: 'magpie', tokens: 120, percent: 60 },
-        { provider: 'deepseek-official', tokens: 80, percent: 40 },
+        { provider: 'jiyuanlvdong', tokens: 800, percent: 80 },
+        { provider: 'magpie', tokens: 200, percent: 20 },
       ],
-    }
-    stubFetch(nested)
+    })
     const container = await renderPanel()
-    fireEvent.click(Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'groupByModel')!)
+    fireEvent.click(groupButton(container, 'groupByModel'))
 
     await waitFor(() => expect(modelRows(sectionByTitle(container, 'modelUsage'))).toEqual([
-      'workbuddy-ai/deepseek-v4.1-flash',
-      'deepseek-flash',
+      'deepseek-v4.1-flash-1214',
+      'deepseek-v4.1-flash-1017',
+      'deepseek-v4.1-flash',
     ]))
-    expect(legendTexts(container)).toEqual([
-      'workbuddy-ai/deepseek-v4.1-flash',
-      'deepseek-flash',
-      'hitRateLegend',
-    ])
-    const cards = container.querySelectorAll('[data-dsh-usage-glass="card"]')
-    expect(cards[cards.length - 1]?.textContent).toContain('workbuddy-ai/deepseek-v4.1-flash')
   })
 
   it('shows the raw sources inline when a merged model falls into Other', async () => {
@@ -256,24 +251,45 @@ describe('model grouping', () => {
     expect(sources?.textContent).toContain('40')
   })
 
+  it('replaces the provider section with a per-model provider breakdown in by-model view', async () => {
+    window.localStorage.setItem(GROUPING_KEY, 'model')
+    const container = await renderPanel()
+    expect(headingTexts(container)).toContain('modelUsageByProvider')
+    expect(headingTexts(container)).not.toContain('providerUsage')
+
+    const breakdown = sectionByTitle(container, 'modelUsageByProvider')
+    expect(modelRows(breakdown)).toEqual(['deepseek-v4.1-flash', 'qmodel_38max'])
+
+    const firstToggle = breakdown.querySelector('button[aria-expanded]')!
+    expect(firstToggle.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(firstToggle)
+    await waitFor(() => expect(firstToggle.getAttribute('aria-expanded')).toBe('true'))
+    const opened = breakdown.querySelector('[class*="modelOtherOpen"]')
+    expect(opened).not.toBeNull()
+    expect(Array.from(opened!.querySelectorAll('li')).map((el) => el.querySelector('[class*="modelName"]')?.textContent))
+      .toEqual(['deepseek-official', 'dsh-api-free'])
+    expect(opened!.textContent).toContain('600')
+    expect(opened!.textContent).toContain('300')
+  })
+
+  it('keeps the provider section in the source view', async () => {
+    const container = await renderPanel()
+    const providers = sectionByTitle(container, 'providerUsage')
+    expect(providerRows(providers)).toEqual(['deepseek-official', 'dsh-api-free', 'qodercn'])
+  })
+
   it('marks the model-grouping group as a glass surface', async () => {
     const container = await renderPanel()
     const group = container.querySelector('[role="group"][aria-label="groupBy"]')
     expect(group?.getAttribute('data-dsh-usage-glass')).toBe('group')
   })
 
-  it('keeps the provider section per-source in the merged view', async () => {
+  it('switching back restores the per-source rows and provider section', async () => {
     window.localStorage.setItem(GROUPING_KEY, 'model')
     const container = await renderPanel()
-    const providers = sectionByTitle(container, 'providerUsage')
-    expect(providerRows(providers)).toEqual(['deepseek-official', 'dsh-api-free', 'qodercn'])
-    expect(modelRows(sectionByTitle(container, 'modelUsage'))).toEqual(['deepseek-flash', 'qmodel_38max'])
-  })
-
-  it('switching back restores the per-source rows', async () => {
-    window.localStorage.setItem(GROUPING_KEY, 'model')
-    const container = await renderPanel()
-    fireEvent.click(Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'groupBySource')!)
+    fireEvent.click(groupButton(container, 'groupBySource'))
     await waitFor(() => expect(modelRows(sectionByTitle(container, 'modelUsage'))).toHaveLength(3))
+    expect(headingTexts(container)).toContain('providerUsage')
+    expect(headingTexts(container)).not.toContain('modelUsageByProvider')
   })
 })

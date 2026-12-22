@@ -97,10 +97,14 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-.segActive,
-.segActive:hover:not(:disabled) {
+/* The ghost Button variant paints its own background; the extra `.segItem`
+   lifts this rule above that paint so the selected chip is actually visible. */
+.segItem.segActive,
+.segItem.segActive:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-active);
   color: var(--dsw-alias-label-primary);
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-state-business-primary);
+  font-weight: 600;
 }
 
 .customRange {

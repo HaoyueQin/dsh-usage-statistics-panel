@@ -4,9 +4,11 @@
 # published line, so it proves the CEILING. The failure that second job exists
 # for is a host release dropping or reshaping a symbol this plugin imports:
 # 0.2.2-rc.2 removed `useAnchoredPosition` from the
-# @deepseek-ai/dsh-client-ui-primitives export set, and nothing here noticed
-# until a user's composer-dock slot crashed (issues #24 / #25), long after the
-# pinned job kept passing.
+# @deepseek-ai/dsh-client-ui-primitives export set (0.3.0-rc.4 still has no
+# such export), and nothing here noticed until a user's composer-dock slot
+# crashed (issues #24 / #25), long after the pinned job kept passing. 0.3.0
+# also runs its client on React 19, so the newest-surface job moves React and
+# its types along with the @deepseek-ai packages.
 name: test
 
 on:
@@ -28,7 +30,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - name: Install
@@ -50,9 +52,9 @@ jobs:
     env:
       # Single knob: bump this when a new DSH line ships. Everything below it
       # follows the same version.
-      DSH_SURFACE: 0.2.2-rc.5
+      DSH_SURFACE: 0.3.0-rc.4
       # cordis runs on its own version line (4.x), not the DSH one.
-      CORDIS_SURFACE: 4.1.0
+      CORDIS_SURFACE: 4.2.1
     steps:
       - uses: actions/checkout@v4
 
@@ -62,7 +64,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - name: Install
@@ -78,7 +80,11 @@ jobs:
             if [ "$pkg" = "@deepseek-ai/cordis" ]; then continue; fi
             target+=("$pkg@$DSH_SURFACE")
           done < <(node -e "for (const n of Object.keys(require('./package.json').devDependencies)) if (n.startsWith('@deepseek-ai/')) console.log(n)")
-          pnpm add -D "${target[@]}" "@deepseek-ai/cordis@$CORDIS_SURFACE"
+          # DSH 0.3's client runtime is React 19. The floor pin and lockfile
+          # stay on React 18; only this throwaway tree follows the new host.
+          pnpm add -D "${target[@]}" "@deepseek-ai/cordis@$CORDIS_SURFACE" \
+            "react@^19.3.1" "react-dom@^19.3.1" \
+            "@types/react@~19.3" "@types/react-dom@~19.3"
 
       # The whole job is worthless if `pnpm add` quietly resolved back to the
       # pinned line, so assert the manifest AND the installed package agree
@@ -88,15 +94,27 @@ jobs:
           set -euo pipefail
           node -e "
             const pkg = require('./package.json');
-            const installed = require('./node_modules/@deepseek-ai/dsh-client-ui-primitives/package.json');
-            const declared = pkg.devDependencies['@deepseek-ai/dsh-client-ui-primitives'];
             const want = process.env.DSH_SURFACE;
-            console.log('declared :', declared);
-            console.log('installed:', installed.version);
-            if (declared !== want || installed.version !== want) {
-              console.error('the official surface did NOT move to', want);
-              process.exit(1);
+            const cordisWant = process.env.CORDIS_SURFACE;
+            let failed = false;
+            for (const [name, declared] of Object.entries(pkg.devDependencies)) {
+              if (!name.startsWith('@deepseek-ai/')) continue;
+              const installed = require('./node_modules/' + name + '/package.json').version;
+              const expected = name === '@deepseek-ai/cordis' ? cordisWant : want;
+              console.log(name, declared, '->', installed);
+              if (declared.replace(/^[~^]/, '') !== expected || installed !== expected) {
+                console.error('the official surface did NOT move:', name, 'declared', declared, 'installed', installed, 'expected', expected);
+                failed = true;
+              }
             }
+            const react = require('./node_modules/react/package.json').version;
+            const types = require('./node_modules/@types/react/package.json').version;
+            console.log('react', react, '; @types/react', types);
+            if (!react.startsWith('19.') || !types.startsWith('19.')) {
+              console.error('the React surface did NOT move to 19');
+              failed = true;
+            }
+            if (failed) process.exit(1);
           "
 
       # The newest line deliberately pulls a SECOND zod copy (its

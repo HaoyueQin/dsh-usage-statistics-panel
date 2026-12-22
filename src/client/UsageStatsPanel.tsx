@@ -495,7 +495,7 @@ export function UsageStatsPanel({ t }: { t: Translator }): JSX.Element {
           <DailyTrend models={trendModels} daily={trendDaily} granularity={stats?.granularity ?? 'day'} t={t} colorForModel={colorForModel} panelRef={panelRef} />
           <ModelUsage models={trendModels} t={t} colorForModel={colorForModel} panelRef={panelRef} grouping={grouping} sourcesOf={sourcesOf} />
           {grouping === 'model' ? (
-            <ModelUsageByProvider models={viewModels} t={t} colorForModel={colorForModel} colorForProvider={colorForProvider} sourcesOf={sourcesOf} />
+            <ModelUsageByProvider models={viewModels} t={t} colorForModel={colorForModel} colorForProvider={colorForProvider} sourcesOf={sourcesOf} panelRef={panelRef} />
           ) : (
             <ProviderUsage providers={groupedProviders ?? []} t={t} colorForProvider={colorForProvider} panelRef={panelRef} />
           )}
@@ -1237,21 +1237,27 @@ function ModelUsage({ models, t, colorForModel, panelRef, grouping, sourcesOf }:
 //
 // In the by-model view the lower block answers "which providers served this
 // model?" instead of the by-source view's "which models did this provider
-// serve?". It is a list, not another ring: the model ring/list above already
-// says how much each model used. Expanding a row reveals its providers,
-// aggregated from the raw `provider/model` rows that share the model name.
+// serve?". It keeps the provider block's ring + list anatomy, but its rows are
+// models and expanding one reveals its providers, aggregated from the raw
+// `provider/model` rows that share the model name.
 
-function ModelUsageByProvider({ models, t, colorForModel, colorForProvider, sourcesOf }: {
+function ModelUsageByProvider({ models, t, colorForModel, colorForProvider, sourcesOf, panelRef }: {
   models: ModelTokenUsage[];
   t: Translator;
   colorForModel: (m: string) => string;
   colorForProvider: (p: string) => string;
   sourcesOf: (m: string) => ModelTokenUsage[] | undefined;
+  panelRef: RefObject<HTMLDivElement | null>;
 }) {
   const [open, setOpen] = useState<ReadonlySet<string>>(NO_KEYS)
+  const [hover, setHover] = useState<string | null>(null)
+  const [tip, setTip] = useState<{ model: string; tokens: number; percent: number; anchor: Element; sources?: ModelTokenUsage[] } | null>(null)
+  const rowRef = useRef<HTMLDivElement>(null)
+  const size = useDonutSize(rowRef)
   if (models.length === 0) return null
 
   const flip = (model: string): void => { setOpen((prev) => toggleIn(prev, model)) }
+  const colorAt = (model: string, rank: number): string => rank < TOP_MODELS ? colorForModel(model) : OTHER_COLOR
 
   // Sum the raw sources of one model by provider. A provider can contribute
   // more than one raw ref (for example `...-free` and its non-free twin), so
@@ -1267,62 +1273,109 @@ function ModelUsageByProvider({ models, t, colorForModel, colorForProvider, sour
       .sort((a, b) => b.tokens - a.tokens)
   }
 
+  const segments: DonutSegment[] = models.map((m, rank) => ({
+    key: m.model,
+    tokens: m.tokens,
+    color: colorAt(m.model, rank),
+    label: `${m.model}: ${formatTokens(m.tokens)} (${formatPercent(m.percent)})`,
+  }))
+  const total = models.reduce((sum, m) => sum + m.tokens, 0)
+  const highlight = (key: string | null, anchor?: Element): void => {
+    setHover(key)
+    const m = key === null ? undefined : models.find((x) => x.model === key)
+    setTip(m !== undefined && anchor !== undefined
+      ? { model: m.model, tokens: m.tokens, percent: m.percent, anchor, sources: sourcesOf(m.model) }
+      : null)
+  }
+
   return (
     <section className={css.section}>
       <h3 className={css.sectionTitle}>{t('modelUsageByProvider')}</h3>
-      <ul className={css.modelList} data-dsh-usage-glass="list">
-        {models.map((m, rank) => {
-          const isOpen = open.has(m.model)
-          const providers = providersOf(m.model)
-          return (
-            <Fragment key={m.model}>
-              <li
-                className={clsx(css.modelRow, css.modelRowExpandable)}
-                onClick={() => { flip(m.model) }}
-              >
-                <span className={css.modelRank} aria-hidden="true">{rank + 1}</span>
-                <i className={css.legendSwatch} style={{ background: rank < TOP_MODELS ? colorForModel(m.model) : OTHER_COLOR }} />
-                <div className={css.modelId}>
-                  <span className={css.modelName}>
-                    <button
-                      type="button"
-                      className={css.modelToggle}
-                      onClick={(e) => { e.stopPropagation(); flip(m.model) }}
-                      aria-expanded={isOpen}
-                      aria-label={m.model}
-                    >
-                      {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                    </button>
-                    {m.model}
-                  </span>
-                  {providers.length > 0 && <span className={css.modelProvider}>{t('sources', { n: providers.length })}</span>}
+      <div className={css.models} ref={rowRef}>
+        <div className={css.donutWrap}>
+          <Donut
+            segments={segments}
+            size={size}
+            ariaLabel={t('modelUsageByProvider')}
+            centerValue={formatCompact(total)}
+            centerCaption={t('tokens')}
+            hovered={hover}
+            onHover={highlight}
+          />
+          {tip && (
+            <ChartTip anchor={tip.anchor} panelRef={panelRef}>
+              <div className={css.tipTitle}>{tip.model}</div>
+              <div>{t('total')}: {formatTokens(tip.tokens)}</div>
+              <div>{t('percent')}: {formatPercent(tip.percent)}</div>
+              {tip.sources && tip.sources.length > 0 && (
+                <div className={css.tipBreakdown}>
+                  {tip.sources.map((src) => (
+                    <div key={src.model} className={clsx(css.tipRow, css.tipRowOther)}>
+                      <i className={css.legendSwatch} style={{ background: colorForModel(tip.model) }} />
+                      {src.model}: {formatTokens(src.tokens)}
+                    </div>
+                  ))}
                 </div>
-                <div className={css.modelValues}>
-                  <span className={css.modelTokens}>{formatTokens(m.tokens)}</span>
-                  <span className={css.modelPct}>{formatPercent(m.percent)}</span>
-                </div>
-              </li>
-              {providers.length > 0 && (
-                <li className={clsx(css.modelOtherWrap, isOpen && css.modelOtherOpen)}>
-                  <ul className={css.modelOtherList}>
-                    {providers.map((p) => (
-                      <li key={p.provider} className={clsx(css.modelRow, css.modelRowSub)}>
-                        <i className={css.legendSwatch} style={{ background: colorForProvider(p.provider) }} />
-                        <div className={css.modelId}>
-                          <span className={css.modelName}>{p.provider}</span>
-                        </div>
-                        <div className={css.modelValues}>
-                          <span className={css.modelTokens}>{formatTokens(p.tokens)}</span>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                </li>
               )}
-            </Fragment>
-          )
-        })}
-      </ul>
+            </ChartTip>
+          )}
+        </div>
+        <ul className={css.modelList} data-dsh-usage-glass="list">
+          {models.map((m, rank) => {
+            const isOpen = open.has(m.model)
+            const providers = providersOf(m.model)
+            return (
+              <Fragment key={m.model}>
+                <li
+                  className={clsx(css.modelRow, css.modelRowExpandable)}
+                  onClick={() => { flip(m.model) }}
+                  onMouseEnter={() => { highlight(m.model) }}
+                  onMouseLeave={() => { highlight(null) }}
+                >
+                  <span className={css.modelRank} aria-hidden="true">{rank + 1}</span>
+                  <i className={css.legendSwatch} style={{ background: colorAt(m.model, rank) }} />
+                  <div className={css.modelId}>
+                    <span className={css.modelName}>
+                      <button
+                        type="button"
+                        className={css.modelToggle}
+                        onClick={(e) => { e.stopPropagation(); flip(m.model) }}
+                        aria-expanded={isOpen}
+                        aria-label={m.model}
+                      >
+                        {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                      </button>
+                      {m.model}
+                    </span>
+                    {providers.length > 0 && <span className={css.modelProvider}>{t('sources', { n: providers.length })}</span>}
+                  </div>
+                  <div className={css.modelValues}>
+                    <span className={css.modelTokens}>{formatTokens(m.tokens)}</span>
+                    <span className={css.modelPct}>{formatPercent(m.percent)}</span>
+                  </div>
+                </li>
+                {providers.length > 0 && (
+                  <li className={clsx(css.modelOtherWrap, isOpen && css.modelOtherOpen)}>
+                    <ul className={css.modelOtherList}>
+                      {providers.map((p) => (
+                        <li key={p.provider} className={clsx(css.modelRow, css.modelRowSub)}>
+                          <i className={css.legendSwatch} style={{ background: colorForProvider(p.provider) }} />
+                          <div className={css.modelId}>
+                            <span className={css.modelName}>{p.provider}</span>
+                          </div>
+                          <div className={css.modelValues}>
+                            <span className={css.modelTokens}>{formatTokens(p.tokens)}</span>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                )}
+              </Fragment>
+            )
+          })}
+        </ul>
+      </div>
     </section>
   )
 }

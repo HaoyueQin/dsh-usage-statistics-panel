@@ -259,6 +259,7 @@ describe('model grouping', () => {
 
     const breakdown = sectionByTitle(container, 'modelUsageByProvider')
     expect(modelRows(breakdown)).toEqual(['deepseek-v4.1-flash', 'qmodel_38max'])
+    expect(breakdown.querySelector('svg[aria-label="modelUsageByProvider"]')).not.toBeNull()
 
     const firstToggle = breakdown.querySelector('button[aria-expanded]')!
     expect(firstToggle.getAttribute('aria-expanded')).toBe('false')

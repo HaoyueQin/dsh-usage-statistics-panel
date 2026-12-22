@@ -448,6 +448,11 @@
   pointer-events: none;
 }
 
+.trendPoint {
+  fill: var(--dsw-trend-line);
+  pointer-events: none;
+}
+
 .trendDot {
   fill: var(--dsw-trend-line);
   stroke: var(--dsw-alias-bg-layer-1);

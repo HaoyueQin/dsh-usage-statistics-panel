@@ -4,7 +4,7 @@
 # published line, so it proves the CEILING. The failure that second job exists
 # for is a host release dropping or reshaping a symbol this plugin imports:
 # 0.2.2-rc.2 removed `useAnchoredPosition` from the
-# @deepseek-ai/dsh-client-ui-primitives export set (0.3.0-rc.4 still has no
+# @deepseek-ai/dsh-client-ui-primitives export set (0.3.0-rc.5 still has no
 # such export), and nothing here noticed until a user's composer-dock slot
 # crashed (issues #24 / #25), long after the pinned job kept passing. 0.3.0
 # also runs its client on React 19, so the newest-surface job moves React and
@@ -52,7 +52,7 @@ jobs:
     env:
       # Single knob: bump this when a new DSH line ships. Everything below it
       # follows the same version.
-      DSH_SURFACE: 0.3.0-rc.4
+      DSH_SURFACE: 0.3.0-rc.5
       # cordis runs on its own version line (4.x), not the DSH one.
       CORDIS_SURFACE: 4.2.1
     steps:

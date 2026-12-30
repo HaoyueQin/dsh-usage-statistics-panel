@@ -3,7 +3,7 @@
  * replayed/duplicate usage reports from double counting (mirrors reasonix's
  * fix commit and dsh-token-meter's usage projection).
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { UsageCollector, UsageFold } from '../src/collector.ts'
 import type { UsageSessionEvent, UsageSessionPersistence } from '../src/context-types.ts'
 
@@ -868,6 +868,24 @@ describe('UsageCollector auxiliary calls (llm/stream)', () => {
     expect(sample.model).toBe('deepseek/deepseek-flash')
     // The same sample counts the one provider call it reports.
     expect(sample.request).toBe(true)
+  })
+
+  it('attributes title usage to the local day and hour the call started, even across midnight', async () => {
+    const { ctx, listeners } = captureCtx()
+    const store = recordingStore()
+    const collector = new UsageCollector(ctx as never, store as never)
+    collector.start()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 7, 2, 23, 59, 59).getTime())
+    try {
+      const stream = runWaterfall(listeners, { purpose: 'session-title' }, [
+        { type: 'usage', usage: { inputTokens: 5, outputTokens: 1 } },
+      ])
+      now.mockReturnValue(new Date(2026, 7, 3, 0, 0, 1).getTime())
+      await stream
+    } finally {
+      now.mockRestore()
+    }
+    expect(store.recorded).toMatchObject([{ day: '2026-08-02', hour: '2026-08-02T23', request: true, inputTokens: 5 }])
   })
 
   it('leaves every other purpose untouched', async () => {

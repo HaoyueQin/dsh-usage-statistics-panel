@@ -4,11 +4,11 @@
 # published line, so it proves the CEILING. The failure that second job exists
 # for is a host release dropping or reshaping a symbol this plugin imports:
 # 0.2.2-rc.2 removed `useAnchoredPosition` from the
-# @deepseek-ai/dsh-client-ui-primitives export set (0.3.0-rc.5 still has no
+# @deepseek-ai/dsh-client-ui-primitives export set (0.4.0-rc.2 still has no
 # such export), and nothing here noticed until a user's composer-dock slot
 # crashed (issues #24 / #25), long after the pinned job kept passing. 0.3.0
-# also runs its client on React 19, so the newest-surface job moves React and
-# its types along with the @deepseek-ai packages.
+# and newer run their client on React 19, so the newest-surface job moves React
+# and its types along with the @deepseek-ai packages.
 name: test
 
 on:
@@ -52,9 +52,10 @@ jobs:
     env:
       # Single knob: bump this when a new DSH line ships. Everything below it
       # follows the same version.
-      DSH_SURFACE: 0.3.0-rc.5
+      DSH_SURFACE: 0.4.0-rc.2
       # cordis runs on its own version line (4.x), not the DSH one.
-      CORDIS_SURFACE: 4.2.1
+      # 0.4.0-rc.2 depends on cordis ~4.3.0.
+      CORDIS_SURFACE: 4.3.0
     steps:
       - uses: actions/checkout@v4
 
@@ -80,7 +81,7 @@ jobs:
             if [ "$pkg" = "@deepseek-ai/cordis" ]; then continue; fi
             target+=("$pkg@$DSH_SURFACE")
           done < <(node -e "for (const n of Object.keys(require('./package.json').devDependencies)) if (n.startsWith('@deepseek-ai/')) console.log(n)")
-          # DSH 0.3's client runtime is React 19. The floor pin and lockfile
+          # DSH 0.3+ runs its client on React 19. The floor pin and lockfile
           # stay on React 18; only this throwaway tree follows the new host.
           pnpm add -D "${target[@]}" "@deepseek-ai/cordis@$CORDIS_SURFACE" \
             "react@^19.3.1" "react-dom@^19.3.1" \

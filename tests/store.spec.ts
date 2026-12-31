@@ -3,8 +3,10 @@
  * rows accumulate atomically (KvTable.update semantics), turn markers land
  * on their own row, and rangeRows filters by day.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { UsageStore, dayRowKey, type UsageDayRow, type UsageHourRow } from '../src/store.ts'
+import { UsageCollector } from '../src/collector.ts'
+import { aggregateRange } from '../src/routes.ts'
 import type { UsageDomain, UsageKvTable, UsageStorageDomain } from '../src/context-types.ts'
 
 function memoryDomain(): UsageStorageDomain {
@@ -417,5 +419,53 @@ describe('UsageStore', () => {
     expect(await empty.hasAnyDayRows()).toBe(false)
     await empty.record({ day: '2026-08-01', model: 'm', inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 })
     expect(await empty.hasAnyDayRows()).toBe(true)
+  })
+})
+
+describe('session-title usage → hourly query', () => {
+  it('counts a cross-midnight title call in its start hour through the real store', async () => {
+    const store = new UsageStore(memoryDomain())
+    let waterfall: ((
+      options: Record<string, unknown>,
+      next: () => AsyncIterable<Record<string, unknown>>,
+    ) => AsyncIterable<Record<string, unknown>>) | undefined
+    const collector = new UsageCollector({
+      on: (event: string, listener: (...args: never[]) => void) => {
+        if (event === 'llm/stream') waterfall = listener as unknown as typeof waterfall
+      },
+    } as never, store)
+    collector.start()
+
+    const now = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 7, 2, 23, 59, 59).getTime())
+    const out: Array<Record<string, unknown>> = []
+    try {
+      const stream = waterfall!(
+        { purpose: 'session-title', provider: 'deepseek', model: 'deepseek-flash' },
+        () => (async function* () {
+          yield { type: 'usage', usage: { inputTokens: 5, outputTokens: 1 } }
+        })(),
+      )
+      now.mockReturnValue(new Date(2026, 7, 3, 0, 0, 1).getTime())
+      for await (const chunk of stream) out.push(chunk)
+    } finally {
+      now.mockRestore()
+    }
+    expect(out).toHaveLength(1)
+    // The collector records through the real store after the stream settles.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    const hourly = await aggregateRange(store, '2026-08-02', '2026-08-02', 'hour')
+    expect(hourly.tokens).toBe(6)
+    expect(hourly.requests).toBe(1)
+    expect(hourly.daily.find((bucket) => bucket.day === '2026-08-02T23')).toMatchObject({ total: 6, requests: 1 })
+    expect(hourly.daily.find((bucket) => bucket.day === '2026-08-02T00')).toMatchObject({ total: 0, requests: 0 })
+
+    const nextDay = await aggregateRange(store, '2026-08-03', '2026-08-03', 'hour')
+    expect(nextDay.tokens).toBe(0)
+    expect(nextDay.requests).toBe(0)
+
+    const daily = await aggregateRange(store, '2026-08-02', '2026-08-02', 'day')
+    expect(daily.tokens).toBe(6)
+    expect(daily.requests).toBe(1)
   })
 })

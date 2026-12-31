@@ -496,11 +496,10 @@ export class UsageCollector {
     next: () => AsyncIterable<LlmStreamChunk>,
   ): AsyncIterable<LlmStreamChunk> {
     if (options?.purpose !== 'session-title') return next()
-    // Both are captured when the call STARTS, so a generation running past
-    // midnight is attributed to the day it began.
-    const day = dayKey(Date.now())
+    // Use the same start time for both buckets, even if the stream crosses midnight.
+    const startedAt = Date.now()
     const model = UsageCollector.refOf({ provider: options.provider, model: options.model })
-    return this.recordTitleCall(next(), day, model)
+    return this.recordTitleCall(next(), dayKey(startedAt), hourKey(startedAt), model)
   }
 
   /**
@@ -516,6 +515,7 @@ export class UsageCollector {
   private async *recordTitleCall(
     stream: AsyncIterable<LlmStreamChunk>,
     day: string,
+    hour: string,
     model: string | undefined,
   ): AsyncIterable<LlmStreamChunk> {
     let usage: UsageEventData['usage'] | undefined
@@ -538,6 +538,7 @@ export class UsageCollector {
       // A consumer's failure still propagates; nothing here swallows it.
       void this.store.record({
         day,
+        hour,
         model,
         inputTokens: usage?.inputTokens ?? 0,
         outputTokens: usage?.outputTokens ?? 0,
